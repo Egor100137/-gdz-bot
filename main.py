@@ -3,6 +3,7 @@ import logging
 import sqlite3
 import threading
 import uuid
+import asyncio
 from contextlib import contextmanager
 from datetime import date
 from typing import Optional
@@ -26,8 +27,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger("gdz_bot")
 
-# Убираем случайные пробелы и управляющие символы из переменных Railway.
-# Особенно важно для GEMINI_MODEL: табуляция в нём может ломать URL запроса Gemini.
 def clean_env(value: Optional[str]) -> str:
     if not value:
         return ""
@@ -36,7 +35,8 @@ def clean_env(value: Optional[str]) -> str:
 TELEGRAM_TOKEN = clean_env(os.getenv("TELEGRAM_TOKEN"))
 GEMINI_API_KEY = clean_env(os.getenv("GEMINI_API_KEY"))
 ADMIN_ID_RAW = clean_env(os.getenv("ADMIN_ID"))
-GEMINI_MODEL = clean_env(os.getenv("GEMINI_MODEL")) or "gemini-3.8-flash"
+# ИСПРАВЛЕНО: Теперь по умолчанию используется рабочая модель gemini-2.0-flash
+GEMINI_MODEL = clean_env(os.getenv("GEMINI_MODEL")) or "gemini-2.0-flash"
 DB_PATH = os.getenv("DB_PATH", "users.db").strip() or "users.db"
 FREE_DAILY_LIMIT = 3
 
@@ -47,7 +47,6 @@ except ValueError:
 
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
-# Стартовые товары. После первого запуска ими можно управлять из админ-панели.
 DEFAULT_PACKAGES = {
     "pack_10": {"title": "10 дополнительных решений", "amount": 10, "stars": 25},
     "pack_30": {"title": "30 дополнительных решений", "amount": 30, "stars": 60},
@@ -84,7 +83,6 @@ def db_connect():
 
 
 def init_db():
-    # Create parent folder for a Railway Volume path such as /data/users.db.
     folder = os.path.dirname(DB_PATH)
     if folder:
         os.makedirs(folder, exist_ok=True)
@@ -375,30 +373,46 @@ def get_package(package_id: str):
     return {"title": row[0], "amount": int(row[1]), "stars": int(row[2])} if row else None
 
 
-# -------------------- GEMINI --------------------
+# -------------------- GEMINI (С ИСПРАВЛЕННЫМ ПОВТОРОМ ПРИ ОШИБКАХ) --------------------
 
 async def generate_content(contents):
     if client is None:
         raise RuntimeError("На сервере не задан GEMINI_API_KEY.")
-    response = await client.aio.models.generate_content(
-        model=GEMINI_MODEL,
-        contents=contents,
-        config=types.GenerateContentConfig(temperature=0.4),
-    )
-    if not response.text:
-        raise RuntimeError("Gemini вернул пустой ответ.")
-    return response.text.strip()
+        
+    max_retries = 3
+    for attempt in range(max_retries):
+        try:
+            response = await client.aio.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=contents,
+                config=types.GenerateContentConfig(temperature=0.4),
+            )
+            if not response.text:
+                raise RuntimeError("Gemini вернул пустой ответ.")
+            return response.text.strip()
+        except Exception as e:
+            raw_error = str(e).lower()
+            # Если сервера Google перегружены (503), ждем и пробуем снова
+            if ("503" in raw_error or "unavailable" in raw_error or "429" in raw_error) and attempt < max_retries - 1:
+                wait_time = 2 ** (attempt + 1)
+                logger.warning(f"Gemini временно недоступен. Ждём {wait_time} сек и пробуем снова...")
+                await asyncio.sleep(wait_time)
+                continue
+            # Если не 503 или попытки кончились — пробрасываем ошибку
+            raise e
 
 
 def friendly_ai_error(error: Exception) -> str:
     logger.exception("Gemini error: %s", error)
     raw = str(error).lower()
     if "404" in raw or "not found" in raw:
-        return "Не найдена модель Gemini. Проверь GEMINI_MODEL в Railway."
+        return "Не найдена модель Gemini. Проверь GEMINI_MODEL в настройках Railway (должно быть gemini-2.0-flash)."
     if "429" in raw or "resource_exhausted" in raw or "quota" in raw:
         return "Сейчас превышен лимит запросов к Gemini. Попробуй немного позже."
     if "api key" in raw or "401" in raw or "403" in raw or "permission" in raw:
         return "Не удалось авторизоваться в Gemini. Проверь GEMINI_API_KEY в Railway."
+    if "503" in raw or "unavailable" in raw:
+        return "Сервера Google сейчас перегружены. Пожалуйста, попробуй отправить задание ещё раз через минуту."
     return "Не получилось обработать запрос. Попробуй ещё раз позже."
 
 
@@ -710,7 +724,6 @@ async def handle_text_task(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not text:
         return
 
-    # Admin credit flow must be handled before normal user registration/task flow.
     if context.user_data.get("awaiting_support"):
         context.user_data["awaiting_support"] = False
         if ADMIN_ID is not None:
@@ -1264,6 +1277,11 @@ async def ask_style(message):
 # -------------------- ERROR HANDLER --------------------
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    # ИСПРАВЛЕНО: Игнорируем ошибку 409 Conflict (когда запущено два бота), чтобы не спамить
+    if context.error and "Conflict" in str(context.error):
+        logger.warning("Обнаружена ошибка 409 Conflict! Возможно, запущено несколько копий бота.")
+        return
+
     logger.error("Unhandled update error: %s", context.error)
     try:
         if isinstance(update, Update) and update.effective_message:
