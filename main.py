@@ -361,7 +361,7 @@ async def generate_content(contents, system_instruction=None):
                 model=GEMINI_MODEL,
                 contents=contents,
                 config=types.GenerateContentConfig(
-                    temperature=0.6, # Немного повысили для вариативности
+                    temperature=0.6,
                     system_instruction=system_instruction
                 ),
             )
@@ -1080,13 +1080,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.edit_text("Напиши исправленный текст задания одним сообщением.")
         return
 
+    # --- ИСПРАВЛЕННЫЙ БЛОК ГЕНЕРАЦИИ РЕШЕНИЯ ---
     if data.startswith("style_"):
         task = context.user_data.get("current_task", "")
         if not task:
             await query.message.reply_text("Сначала отправь задание.")
             return
 
-        # Обновленные уровни ученика
         styles = {
             "style_weak": "😴 Как слабый ученик",
             "style_medium": "🙃 Как средний ученик",
@@ -1119,16 +1119,17 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "2. Если уровень 'средний': реши почти правильно, но можешь допустить мелкую описку или не совсем точную формулировку.\n"
             "3. Если уровень 'сильный': реши идеально, подробно, как отличник.\n"
             "4. ВАЖНО: Сформулируй текст уникально. Меняй порядок слов, используй разные синонимы, чтобы у всех были разные ответы.\n"
-            "5. Пиши математику обычным текстом (x^2, S^2), НЕ используй код LaTeX. "
+            "5. Пиши математику обычным текстом (x^2, S^2), НЕ используй код LaTeX.\n"
             "6. Выдели итоговый ответ."
         )
         
-        prompt = f"Реши следующее задание.\n{instruction}\n\nЗадание:\n{task}"
+        # ИСПРАВЛЕНО: убрана неопределенная переменная instruction
+        prompt = f"Реши следующее задание:\n\n{task}"
         
         try:
             answer = await generate_content(prompt, system_instruction)
             context.user_data["last_solution"] = answer
-            context.user_data["last_level"] = level # Запоминаем уровень для объяснения
+            context.user_data["last_level"] = level
             keyboard = InlineKeyboardMarkup([[
                 InlineKeyboardButton("🤔 Почему такой ответ?", callback_data="explain")
             ]])
