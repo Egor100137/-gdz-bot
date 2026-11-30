@@ -4,7 +4,7 @@ import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 from typing import Optional
 
 from flask import Flask
@@ -26,19 +26,19 @@ logging.basicConfig(
 )
 logger = logging.getLogger("gdz_bot")
 
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-ADMIN_ID_RAW = os.getenv("ADMIN_ID", "").strip()
-# Railway Variables can accidentally contain tabs/newlines copied with the value.
-# Strip surrounding whitespace and reject remaining control characters before
-# the model name is used to build the Gemini request URL.
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
-GEMINI_MODEL = "".join(ch for ch in GEMINI_MODEL if ch.isprintable() and ch not in "\r\n\t")
-if not GEMINI_MODEL:
-    GEMINI_MODEL = "gemini-3.8-flash"
-DB_PATH = os.getenv("DB_PATH", "users.db")
-DEFAULT_FREE_LIMIT = 3
-DEFAULT_FREE_INTERVAL_HOURS = 24
+# Убираем случайные пробелы и управляющие символы из переменных Railway.
+# Особенно важно для GEMINI_MODEL: табуляция в нём может ломать URL запроса Gemini.
+def clean_env(value: Optional[str]) -> str:
+    if not value:
+        return ""
+    return "".join(ch for ch in value.strip() if ch.isprintable() and ch not in "\r\n\t")
+
+TELEGRAM_TOKEN = clean_env(os.getenv("TELEGRAM_TOKEN"))
+GEMINI_API_KEY = clean_env(os.getenv("GEMINI_API_KEY"))
+ADMIN_ID_RAW = clean_env(os.getenv("ADMIN_ID"))
+GEMINI_MODEL = clean_env(os.getenv("GEMINI_MODEL")) or "gemini-3.8-flash"
+DB_PATH = os.getenv("DB_PATH", "users.db").strip() or "users.db"
+FREE_DAILY_LIMIT = 3
 
 try:
     ADMIN_ID: Optional[int] = int(ADMIN_ID_RAW) if ADMIN_ID_RAW else None
@@ -130,25 +130,6 @@ def init_db():
             )
         """)
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS bot_settings (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            )
-        """)
-        conn.executemany(
-            "INSERT OR IGNORE INTO bot_settings (key, value) VALUES (?, ?)",
-            [("free_limit", str(DEFAULT_FREE_LIMIT)),
-             ("free_interval_hours", str(DEFAULT_FREE_INTERVAL_HOURS)),
-             ("free_enabled", "1")],
-        )
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS user_free_limits (
-                user_id INTEGER PRIMARY KEY,
-                remaining INTEGER NOT NULL,
-                next_reset TEXT NOT NULL
-            )
-        """)
-        conn.execute("""
             CREATE TABLE IF NOT EXISTS balance_ledger (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
@@ -184,28 +165,9 @@ def init_db():
                 amount INTEGER NOT NULL CHECK(amount > 0),
                 stars INTEGER NOT NULL CHECK(stars > 0),
                 active INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                expires_days INTEGER NOT NULL DEFAULT 30
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
         """)
-        pkg_columns = {row[1] for row in conn.execute("PRAGMA table_info(shop_packages)")}
-        if "expires_days" not in pkg_columns:
-            conn.execute("ALTER TABLE shop_packages ADD COLUMN expires_days INTEGER NOT NULL DEFAULT 30")
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS paid_credit_lots (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                remaining INTEGER NOT NULL,
-                expires_at TEXT,
-                source TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        # Preserve old paid balances as permanent legacy credits; never erase existing user value.
-        for uid, balance in conn.execute("SELECT user_id, bonus_requests FROM users WHERE bonus_requests > 0").fetchall():
-            existing = conn.execute("SELECT COALESCE(SUM(remaining),0) FROM paid_credit_lots WHERE user_id=?", (uid,)).fetchone()[0]
-            if existing < balance:
-                conn.execute("INSERT INTO paid_credit_lots(user_id,remaining,expires_at,source) VALUES(?,?,NULL,'legacy balance')", (uid, balance-existing))
         for package_id, package in DEFAULT_PACKAGES.items():
             conn.execute(
                 "INSERT OR IGNORE INTO shop_packages (package_id, title, amount, stars) VALUES (?, ?, ?, ?)",
@@ -262,65 +224,23 @@ def finish_registration(user_id: int):
         )
 
 
-def get_free_settings():
-    with db_connect() as conn:
-        rows = dict(conn.execute("SELECT key, value FROM bot_settings" ).fetchall())
-    return {
-        "limit": max(0, int(rows.get("free_limit", DEFAULT_FREE_LIMIT))),
-        "interval": max(1, int(rows.get("free_interval_hours", DEFAULT_FREE_INTERVAL_HOURS))),
-        "enabled": rows.get("free_enabled", "1") == "1",
-    }
-
-
-def get_free_state(user_id: int):
-    settings = get_free_settings()
-    now = datetime.now(timezone.utc)
-    with db_connect() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT remaining, next_reset FROM user_free_limits WHERE user_id=?", (user_id,)
-        ).fetchone()
-        if row is None:
-            remaining = settings["limit"] if settings["enabled"] else 0
-            next_reset = now + timedelta(hours=settings["interval"])
-            conn.execute(
-                "INSERT INTO user_free_limits (user_id, remaining, next_reset) VALUES (?, ?, ?)",
-                (user_id, remaining, next_reset.isoformat()),
-            )
-        else:
-            remaining = int(row[0])
-            try:
-                due = datetime.fromisoformat(row[1]) <= now
-            except (TypeError, ValueError):
-                due = True
-            if due:
-                remaining = settings["limit"] if settings["enabled"] else 0
-                next_reset = now + timedelta(hours=settings["interval"])
-                conn.execute(
-                    "UPDATE user_free_limits SET remaining=?, next_reset=? WHERE user_id=?",
-                    (remaining, next_reset.isoformat(), user_id),
-                )
-            else:
-                next_reset = datetime.fromisoformat(row[1])
-    return remaining if settings["enabled"] else 0, next_reset, settings
-
-
 def get_daily_used(user_id: int) -> int:
-    remaining, _, settings = get_free_state(user_id)
-    return max(0, settings["limit"] - remaining)
-
-def sync_paid_balance(user_id: int) -> int:
-    now = datetime.now(timezone.utc).isoformat()
+    today = date.today().isoformat()
     with db_connect() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute("UPDATE paid_credit_lots SET remaining=0 WHERE user_id=? AND expires_at IS NOT NULL AND expires_at<=? AND remaining>0", (user_id, now))
-        total = int(conn.execute("SELECT COALESCE(SUM(remaining),0) FROM paid_credit_lots WHERE user_id=?", (user_id,)).fetchone()[0])
-        conn.execute("UPDATE users SET bonus_requests=? WHERE user_id=?", (total, user_id))
-    return total
+        row = conn.execute(
+            "SELECT request_count FROM daily_usage WHERE user_id=? AND usage_date=?",
+            (user_id, today),
+        ).fetchone()
+    return row[0] if row else 0
 
 
 def get_balance(user_id: int) -> int:
-    return sync_paid_balance(user_id)
+    with db_connect() as conn:
+        row = conn.execute(
+            "SELECT bonus_requests FROM users WHERE user_id=?",
+            (user_id,),
+        ).fetchone()
+    return max(0, int(row[0])) if row else 0
 
 
 def add_balance(user_id: int, amount: int, reason: str, reference: Optional[str] = None):
@@ -347,10 +267,6 @@ def add_balance(user_id: int, amount: int, reason: str, reference: Optional[str]
                 (user_id, amount, reason),
             )
         conn.execute(
-            "INSERT INTO paid_credit_lots(user_id,remaining,expires_at,source) VALUES(?,?,NULL,?)",
-            (user_id, amount, reason),
-        )
-        conn.execute(
             "UPDATE users SET bonus_requests = bonus_requests + ? WHERE user_id=?",
             (amount, user_id),
         )
@@ -358,7 +274,7 @@ def add_balance(user_id: int, amount: int, reason: str, reference: Optional[str]
 
 
 def consume_request(user_id: int):
-    settings = get_free_settings()
+    today = date.today().isoformat()
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
@@ -366,46 +282,32 @@ def consume_request(user_id: int):
         ).fetchone()
         if not row:
             return False, "Сначала настрой профиль командой /start."
-        now_iso = datetime.now(timezone.utc).isoformat()
-        conn.execute("UPDATE paid_credit_lots SET remaining=0 WHERE user_id=? AND expires_at IS NOT NULL AND expires_at<=? AND remaining>0", (user_id, now_iso))
-        lot = conn.execute("SELECT id, remaining FROM paid_credit_lots WHERE user_id=? AND remaining>0 ORDER BY CASE WHEN expires_at IS NULL THEN 1 ELSE 0 END, expires_at, id LIMIT 1", (user_id,)).fetchone()
-        if lot:
-            conn.execute("UPDATE paid_credit_lots SET remaining=remaining-1 WHERE id=?", (lot[0],))
-            conn.execute("UPDATE users SET bonus_requests=MAX(0,bonus_requests-1) WHERE user_id=?", (user_id,))
-            conn.execute("INSERT INTO balance_ledger (user_id, amount, reason) VALUES (?, -1, ?)", (user_id, "Использовано дополнительное решение"))
-            return True, "дополнительное решение"
-        if not settings["enabled"] or settings["limit"] <= 0:
-            return False, "Бесплатные решения сейчас отключены. Открой магазин, чтобы пополнить баланс."
-        now = datetime.now(timezone.utc)
-        free = conn.execute(
-            "SELECT remaining, next_reset FROM user_free_limits WHERE user_id=?", (user_id,)
-        ).fetchone()
-        if free is None:
-            remaining = settings["limit"]
-            next_reset = now + timedelta(hours=settings["interval"])
+        if row[0] > 0:
             conn.execute(
-                "INSERT INTO user_free_limits (user_id, remaining, next_reset) VALUES (?, ?, ?)",
-                (user_id, remaining, next_reset.isoformat()),
+                "UPDATE users SET bonus_requests=bonus_requests-1 WHERE user_id=?",
+                (user_id,),
             )
-        else:
-            remaining = int(free[0])
-            try:
-                expired = datetime.fromisoformat(free[1]) <= now
-            except (TypeError, ValueError):
-                expired = True
-            if expired:
-                remaining = settings["limit"]
-                next_reset = now + timedelta(hours=settings["interval"])
-                conn.execute(
-                    "UPDATE user_free_limits SET remaining=?, next_reset=? WHERE user_id=?",
-                    (remaining, next_reset.isoformat(), user_id),
-                )
-        if remaining <= 0:
-            return False, "Бесплатные решения закончились. Они восстановятся по таймеру. Открой баланс, чтобы узнать время сброса или купить решения."
-        conn.execute(
-            "UPDATE user_free_limits SET remaining=remaining-1 WHERE user_id=?", (user_id,)
-        )
+            conn.execute(
+                "INSERT INTO balance_ledger (user_id, amount, reason) VALUES (?, -1, ?)",
+                (user_id, "Использовано дополнительное решение"),
+            )
+            return True, "дополнительное решение"
+
+        row = conn.execute(
+            "SELECT request_count FROM daily_usage WHERE user_id=? AND usage_date=?",
+            (user_id, today),
+        ).fetchone()
+        used = row[0] if row else 0
+        if used >= FREE_DAILY_LIMIT:
+            return False, "Бесплатный лимит на сегодня закончился. Открой профиль → Баланс и лимиты, чтобы купить дополнительные решения."
+        conn.execute("""
+            INSERT INTO daily_usage (user_id, usage_date, request_count)
+            VALUES (?, ?, 1)
+            ON CONFLICT(user_id, usage_date)
+            DO UPDATE SET request_count=request_count+1
+        """, (user_id, today))
         return True, "бесплатное решение"
+
 
 def redeem_promo(user_id: int, code: str):
     code = code.strip().upper()
@@ -432,10 +334,6 @@ def redeem_promo(user_id: int, code: str):
         )
         conn.execute("UPDATE promos SET uses_left=uses_left-1 WHERE code=?", (code,))
         conn.execute(
-            "INSERT INTO paid_credit_lots(user_id,remaining,expires_at,source) VALUES(?,?,NULL,?)",
-            (user_id, promo[1], f"Промокод {code}"),
-        )
-        conn.execute(
             "UPDATE users SET bonus_requests=bonus_requests+? WHERE user_id=?",
             (promo[1], user_id),
         )
@@ -456,14 +354,14 @@ def get_balance_history(user_id: int, limit: int = 8):
 
 
 def get_packages(active_only: bool = True):
-    query = "SELECT package_id, title, amount, stars, expires_days FROM shop_packages"
+    query = "SELECT package_id, title, amount, stars FROM shop_packages"
     if active_only:
         query += " WHERE active=1"
     query += " ORDER BY amount, stars"
     with db_connect() as conn:
         rows = conn.execute(query).fetchall()
     return {
-        row[0]: {"title": row[1], "amount": int(row[2]), "stars": int(row[3]), "expires_days": int(row[4])}
+        row[0]: {"title": row[1], "amount": int(row[2]), "stars": int(row[3])}
         for row in rows
     }
 
@@ -471,10 +369,10 @@ def get_packages(active_only: bool = True):
 def get_package(package_id: str):
     with db_connect() as conn:
         row = conn.execute(
-            "SELECT title, amount, stars, expires_days FROM shop_packages WHERE package_id=? AND active=1",
+            "SELECT title, amount, stars FROM shop_packages WHERE package_id=? AND active=1",
             (package_id,),
         ).fetchone()
-    return {"title": row[0], "amount": int(row[1]), "stars": int(row[2]), "expires_days": int(row[3])} if row else None
+    return {"title": row[0], "amount": int(row[1]), "stars": int(row[2])} if row else None
 
 
 # -------------------- GEMINI --------------------
@@ -542,17 +440,13 @@ def shop_keyboard():
 
 def balance_text(user_id: int):
     bonus = get_balance(user_id)
-    free_left, next_reset, settings = get_free_state(user_id)
-    if settings["enabled"]:
-        reset_text = next_reset.astimezone().strftime("%d.%m.%Y в %H:%M")
-        free_text = f"Бесплатные решения: {free_left} из {settings['limit']}\nСледующее обновление: {reset_text}"
-    else:
-        free_text = "Бесплатные решения отключены администратором."
+    used = get_daily_used(user_id)
+    free_left = max(0, FREE_DAILY_LIMIT - used)
     return (
         "⭐ Твой баланс и лимиты\n\n"
         f"Дополнительные решения: {bonus}\n"
-        f"{free_text}\n\n"
-        "Дополнительные решения не сгорают."
+        f"Бесплатные решения сегодня: {free_left} из {FREE_DAILY_LIMIT}\n\n"
+        "Дополнительные решения не сгорают по окончании дня."
     )
 
 
@@ -568,7 +462,7 @@ async def show_profile(message, user_id: int):
         f"Школа: {school or 'не указана'}\n"
         f"Класс: {class_name or 'не указан'}\n"
         f"Дополнительные решения: {bonus}\n"
-        f"Бесплатный лимит: {get_free_settings()['limit']} за {get_free_settings()['interval']} ч.",
+        f"Бесплатный лимит: {FREE_DAILY_LIMIT} в день",
         reply_markup=profile_keyboard(),
     )
 
@@ -687,7 +581,6 @@ async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("waiting_for_edit", None)
     context.user_data.pop("admin_balance_step", None)
     context.user_data.pop("admin_package_step", None)
-    context.user_data.pop("admin_free_step", None)
     context.user_data.pop("new_package_title", None)
     context.user_data.pop("new_package_amount", None)
     context.user_data.pop("awaiting_support", None)
@@ -722,7 +615,6 @@ async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         stars_total = conn.execute("SELECT COALESCE(SUM(stars), 0) FROM star_payments").fetchone()[0]
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("🛍 Товары и цены магазина", callback_data="admin_packages")],
-        [InlineKeyboardButton("⚙️ Бесплатные лимиты", callback_data="admin_free_settings")],
         [InlineKeyboardButton("➕ Начислить баланс пользователю", callback_data="admin_credit")],
         [InlineKeyboardButton("📊 Статистика", callback_data="admin_stats")],
     ])
@@ -740,14 +632,13 @@ async def show_admin_packages(message):
     packages = get_packages(active_only=False)
     with db_connect() as conn:
         rows = conn.execute(
-            "SELECT package_id, title, amount, stars, active, expires_days FROM shop_packages ORDER BY created_at"
+            "SELECT package_id, title, amount, stars, active FROM shop_packages ORDER BY created_at"
         ).fetchall()
     lines = ["🛍 Товары магазина", ""]
     keyboard_rows = []
-    for package_id, title, amount, stars, active, expires_days in rows:
+    for package_id, title, amount, stars, active in rows:
         status = "🟢" if active else "🔴 выключен"
-        lines.append(f"{status} {title}: {amount} решений за {stars} ⭐ · срок {expires_days} дн.")
-        keyboard_rows.append([InlineKeyboardButton(f"⏳ Срок: {title[:20]}", callback_data=f"admin_pkg_exp:{package_id}")])
+        lines.append(f"{status} {title}: {amount} решений за {stars} ⭐")
         if active:
             keyboard_rows.append([InlineKeyboardButton(
                 f"❌ Убрать: {title[:28]}", callback_data=f"admin_pkg_off:{package_id}"
@@ -847,65 +738,8 @@ async def handle_text_task(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         return
 
-    free_step = context.user_data.get("admin_free_step")
-    if free_step and is_admin(user_id):
-        try:
-            value = int(text)
-            if free_step == "limit" and not (0 <= value <= 1000):
-                raise ValueError
-            if free_step == "interval" and not (1 <= value <= 8760):
-                raise ValueError
-        except ValueError:
-            await update.effective_message.reply_text("Некорректное число. Попробуй ещё раз или используй /cancel.")
-            return
-        key = "free_limit" if free_step == "limit" else "free_interval_hours"
-        current_settings = get_free_settings()
-        with db_connect() as conn:
-            conn.execute("UPDATE bot_settings SET value=? WHERE key=?", (str(value), key))
-            # Новый лимит/период начинает действовать сразу для всех: обновляем остаток и таймер.
-            if free_step == "limit":
-                conn.execute(
-                    "UPDATE user_free_limits SET remaining=?, next_reset=?",
-                    (value, (datetime.now(timezone.utc) + timedelta(hours=current_settings["interval"])).isoformat()),
-                )
-            else:
-                conn.execute(
-                    "UPDATE user_free_limits SET next_reset=?",
-                    ((datetime.now(timezone.utc) + timedelta(hours=value)).isoformat(),),
-                )
-        context.user_data.pop("admin_free_step", None)
-        await update.effective_message.reply_text(
-            f"✅ {'Количество бесплатных решений' if free_step == 'limit' else 'Период обновления'} изменено: {value}{' решений' if free_step == 'limit' else ' ч.'}."
-        )
-        st = get_free_settings()
-        await update.effective_message.reply_text(
-            f"⚙️ Текущие настройки\nКоличество: {st['limit']}\nПериод: {st['interval']} ч.\nСтатус: {'включены' if st['enabled'] else 'отключены'}",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔢 Изменить количество", callback_data="admin_free_limit")],
-                [InlineKeyboardButton("⏱ Изменить период", callback_data="admin_free_interval")],
-                [InlineKeyboardButton("🔄 Включить / выключить", callback_data="admin_free_toggle")],
-                [InlineKeyboardButton("⬅️ В админ-панель", callback_data="admin_back")],
-            ]),
-        )
-        return
-
     package_step = context.user_data.get("admin_package_step")
     if package_step and is_admin(user_id):
-        if package_step == "edit_expiry":
-            try:
-                days = int(text)
-                if not 1 <= days <= 3650:
-                    raise ValueError
-            except ValueError:
-                await update.effective_message.reply_text("Введи срок от 1 до 3650 дней.")
-                return
-            package_id = context.user_data.pop("admin_package_expiry_id", "")
-            with db_connect() as conn:
-                conn.execute("UPDATE shop_packages SET expires_days=? WHERE package_id=?", (days, package_id))
-            context.user_data.pop("admin_package_step", None)
-            await update.effective_message.reply_text(f"✅ Срок действия товара изменён: {days} дней. Для уже купленных пакетов срок не меняется.")
-            await show_admin_packages(update.effective_message)
-            return
         if package_step == "title":
             title = text.strip()[:64]
             if not title:
@@ -935,26 +769,13 @@ async def handle_text_task(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except ValueError:
                 await update.effective_message.reply_text("Введи целое число Stars от 1 до 1000000:")
                 return
-            context.user_data["new_package_stars"] = stars
-            context.user_data["admin_package_step"] = "expiry"
-            await update.effective_message.reply_text("Сколько дней действует купленный пакет? Введи число (1–3650).")
-            return
-        if package_step == "expiry":
-            try:
-                expires_days = int(text)
-                if not 1 <= expires_days <= 3650:
-                    raise ValueError
-            except ValueError:
-                await update.effective_message.reply_text("Введи срок от 1 до 3650 дней.")
-                return
             package_id = "p_" + uuid.uuid4().hex[:16]
             title = context.user_data.pop("new_package_title")
             amount = context.user_data.pop("new_package_amount")
-            stars = context.user_data.pop("new_package_stars")
             with db_connect() as conn:
                 conn.execute(
-                    "INSERT INTO shop_packages (package_id, title, amount, stars, expires_days) VALUES (?, ?, ?, ?, ?)",
-                    (package_id, title, amount, stars, expires_days),
+                    "INSERT INTO shop_packages (package_id, title, amount, stars) VALUES (?, ?, ?, ?)",
+                    (package_id, title, amount, stars),
                 )
             context.user_data.pop("admin_package_step", None)
             await update.effective_message.reply_text(
@@ -1152,11 +973,6 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         inserted = cur.rowcount == 1
         if inserted:
-            expires_at = (datetime.now(timezone.utc) + timedelta(days=package["expires_days"])).isoformat()
-            conn.execute(
-                "INSERT INTO paid_credit_lots(user_id,remaining,expires_at,source) VALUES(?,?,?,?)",
-                (user_id, package["amount"], expires_at, f"Покупка {package['title']}"),
-            )
             conn.execute(
                 "UPDATE users SET bonus_requests=bonus_requests+? WHERE user_id=?",
                 (package["amount"], user_id),
@@ -1176,7 +992,6 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await update.effective_message.reply_text(
             f"⭐ Оплата прошла успешно!\n"
             f"На баланс начислено {package['amount']} дополнительных решений.\n"
-            f"Они действуют {package['expires_days']} дней с момента покупки.\n"
             f"Текущий дополнительный баланс: {get_balance(user_id)}.",
             reply_markup=main_menu_keyboard(),
         )
@@ -1204,7 +1019,7 @@ async def terms_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "1. Дополнительные решения — цифровой товар; они начисляются только после подтверждения successful_payment от Telegram.\n"
         "2. Покупки привязаны к Telegram-аккаунту, с которого совершена оплата, и не переводятся между аккаунтами.\n"
         "3. По вопросам оплаты используй /paysupport.\n"
-        "4. Бесплатные решения и период их обновления устанавливаются администратором в настройках бота.\n"
+        "4. Бесплатный дневной лимит составляет 3 решения.\n"
         "5. После принятия условий можно выбрать пакет и оплатить его Telegram Stars.\n"
         "Нажимая «Принимаю условия», ты подтверждаешь, что прочитал и принимаешь эти условия.",
         reply_markup=keyboard,
@@ -1279,7 +1094,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             stars_total = conn.execute("SELECT COALESCE(SUM(stars), 0) FROM star_payments").fetchone()[0]
         keyboard = InlineKeyboardMarkup([
             [InlineKeyboardButton("🛍 Товары и цены магазина", callback_data="admin_packages")],
-        [InlineKeyboardButton("⚙️ Бесплатные лимиты", callback_data="admin_free_settings")],
             [InlineKeyboardButton("➕ Начислить баланс пользователю", callback_data="admin_credit")],
             [InlineKeyboardButton("📊 Статистика", callback_data="admin_stats")],
         ])
@@ -1288,56 +1102,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"Пользователей: {users_count}\nОплаченных покупок: {payment_count}\n"
             f"Получено Stars: {stars_total} ⭐\n\nВыбери действие:",
             reply_markup=keyboard,
-        )
-        return
-
-    if data == "admin_free_settings":
-        if not is_admin(user_id):
-            await query.message.reply_text("⛔ Нет доступа.")
-            return
-        st = get_free_settings()
-        status = "включены" if st["enabled"] else "отключены"
-        await query.message.reply_text(
-            f"⚙️ Настройки бесплатных решений\n\nКоличество: {st['limit']}\n"
-            f"Период обновления: каждые {st['interval']} ч.\nСтатус: {status}\n\n"
-            "Выбери, что изменить:",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔢 Изменить количество", callback_data="admin_free_limit")],
-                [InlineKeyboardButton("⏱ Изменить период", callback_data="admin_free_interval")],
-                [InlineKeyboardButton("🔄 Включить / выключить", callback_data="admin_free_toggle")],
-                [InlineKeyboardButton("⬅️ В админ-панель", callback_data="admin_back")],
-            ]),
-        )
-        return
-
-    if data in {"admin_free_limit", "admin_free_interval"}:
-        if not is_admin(user_id):
-            await query.message.reply_text("⛔ Нет доступа.")
-            return
-        step = "limit" if data == "admin_free_limit" else "interval"
-        context.user_data["admin_free_step"] = step
-        prompt = "Введи новое количество бесплатных решений (0–1000):" if step == "limit" else "Введи период обновления в часах (1–8760):"
-        await query.message.reply_text(prompt + "\nДля отмены — /cancel.")
-        return
-
-    if data == "admin_free_toggle":
-        if not is_admin(user_id):
-            await query.message.reply_text("⛔ Нет доступа.")
-            return
-        st = get_free_settings()
-        enabled = not st["enabled"]
-        with db_connect() as conn:
-            conn.execute("UPDATE bot_settings SET value=? WHERE key='free_enabled'", ("1" if enabled else "0",))
-        await query.message.reply_text("Бесплатные решения включены." if enabled else "Бесплатные решения отключены.")
-        st = get_free_settings()
-        await query.message.reply_text(
-            f"Количество: {st['limit']}\nПериод: {st['interval']} ч.\nСтатус: {'включены' if st['enabled'] else 'отключены'}",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔢 Изменить количество", callback_data="admin_free_limit")],
-                [InlineKeyboardButton("⏱ Изменить период", callback_data="admin_free_interval")],
-                [InlineKeyboardButton("🔄 Включить / выключить", callback_data="admin_free_toggle")],
-                [InlineKeyboardButton("⬅️ В админ-панель", callback_data="admin_back")],
-            ]),
         )
         return
 
@@ -1358,16 +1122,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.reply_text(
             "Создание товара.\n\nШаг 1 из 3: введи название товара (например, «Пакет 50 решений»).\nДля отмены — /cancel."
         )
-        return
-
-    if data.startswith("admin_pkg_exp:"):
-        if not is_admin(user_id):
-            await query.message.reply_text("⛔ Нет доступа.")
-            return
-        package_id = data.split(":", 1)[1]
-        context.user_data["admin_package_expiry_id"] = package_id
-        context.user_data["admin_package_step"] = "edit_expiry"
-        await query.message.reply_text("Введи новый срок действия пакета в днях (1–3650). Изменение действует на новые покупки.")
         return
 
     if data.startswith("admin_pkg_off:"):
