@@ -30,7 +30,7 @@ def clean_env(value: Optional[str]) -> str:
 TELEGRAM_TOKEN = clean_env(os.getenv("TELEGRAM_TOKEN"))
 GEMINI_API_KEY = clean_env(os.getenv("GEMINI_API_KEY"))
 ADMIN_ID_RAW = clean_env(os.getenv("ADMIN_ID"))
-GEMINI_MODEL = "models/gemini-1.5-flash"
+GEMINI_MODEL = "gemini-1.5-flash"
 DB_PATH = os.getenv("DB_PATH", "users.db").strip() or "users.db"
 FREE_DAILY_LIMIT = 3
 
@@ -39,7 +39,7 @@ try:
 except ValueError:
     ADMIN_ID = None
 
-client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+client = genai.Client(api_key=GEMINI_API_KEY, http_options={'api_version': 'v1beta'}) if GEMINI_API_KEY else None
 
 DEFAULT_PACKAGES = {
     "pack_10": {"title": "10 дополнительных решений", "amount": 10, "stars": 25},
