@@ -19,7 +19,6 @@ from telegram.ext import (
 )
 
 # -------------------- CONFIG --------------------
-
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 logger = logging.getLogger("gdz_bot")
 
@@ -30,7 +29,9 @@ def clean_env(value: Optional[str]) -> str:
 TELEGRAM_TOKEN = clean_env(os.getenv("TELEGRAM_TOKEN"))
 GEMINI_API_KEY = clean_env(os.getenv("GEMINI_API_KEY"))
 ADMIN_ID_RAW = clean_env(os.getenv("ADMIN_ID"))
-GEMINI_MODEL = "gemini-1.5-flash"
+
+# ИСПРАВЛЕНИЕ: Жестко прописываем актуальную модель
+GEMINI_MODEL = "gemini-flash-latest" 
 DB_PATH = os.getenv("DB_PATH", "users.db").strip() or "users.db"
 FREE_DAILY_LIMIT = 3
 
@@ -39,6 +40,7 @@ try:
 except ValueError:
     ADMIN_ID = None
 
+# ИСПРАВЛЕНИЕ: Принудительно используем версию API v1beta для поддержки фото
 client = genai.Client(api_key=GEMINI_API_KEY, http_options={'api_version': 'v1beta'}) if GEMINI_API_KEY else None
 
 DEFAULT_PACKAGES = {
@@ -47,7 +49,7 @@ DEFAULT_PACKAGES = {
     "pack_100": {"title": "100 дополнительных решений", "amount": 100, "stars": 150},
 }
 
-# -------------------- WEB SERVER (Для Railway/Render) --------------------
+# -------------------- WEB SERVER --------------------
 web_app = Flask(__name__)
 
 @web_app.route("/")
@@ -120,20 +122,6 @@ def get_balance(user_id: int) -> int:
     with db_connect() as conn: row = conn.execute("SELECT bonus_requests FROM users WHERE user_id=?", (user_id,)).fetchone()
     return max(0, int(row[0])) if row else 0
 
-def add_balance(user_id: int, amount: int, reason: str, reference: Optional[str] = None):
-    if amount <= 0: return False
-    with db_connect() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        exists = conn.execute("SELECT 1 FROM users WHERE user_id=?", (user_id,)).fetchone()
-        if not exists: return False
-        if reference:
-            cur = conn.execute("INSERT OR IGNORE INTO balance_ledger (user_id, amount, reason, reference) VALUES (?, ?, ?, ?)", (user_id, amount, reason, reference))
-            if cur.rowcount == 0: return False
-        else:
-            conn.execute("INSERT INTO balance_ledger (user_id, amount, reason) VALUES (?, ?, ?)", (user_id, amount, reason))
-        conn.execute("UPDATE users SET bonus_requests = bonus_requests + ? WHERE user_id=?", (amount, user_id))
-        return True
-
 def consume_request(user_id: int):
     today = date.today().isoformat()
     with db_connect() as conn:
@@ -186,9 +174,9 @@ async def generate_content(contents):
 def friendly_ai_error(error: Exception) -> str:
     logger.exception("Gemini error: %s", error)
     raw = str(error).lower()
-    if "404" in raw or "not found" in raw: return "Не найдена модель Gemini."
+    if "404" in raw or "not found" in raw: return "Не найдена модель Gemini. Обратитесь к администратору."
     if "429" in raw or "resource_exhausted" in raw or "quota" in raw: return "Превышен лимит запросов к Gemini. Попробуй позже."
-    if "api key" in raw or "401" in raw or "403" in raw or "permission" in raw: return "Не удалось авторизоваться в Gemini. Проверь ключ."
+    if "api key" in raw or "401" in raw or "403" in raw or "permission" in raw: return "Не удалось авторизоваться в Gemini."
     return "Не получилось обработать запрос. Попробуй ещё раз позже."
 
 # -------------------- UI: PROFILE / SHOP --------------------
@@ -274,7 +262,6 @@ async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(f"👑 Панель администратора\n\nПользователей: {users_count}\nОплаченных покупок: {payment_count}\nПолучено Stars: {stars_total} ⭐\n\nВыбери действие:", reply_markup=keyboard)
 
 async def show_admin_packages(message):
-    packages = get_packages(active_only=False)
     with db_connect() as conn: rows = conn.execute("SELECT package_id, title, amount, stars, active FROM shop_packages ORDER BY created_at").fetchall()
     lines = ["🛍 Товары магазина", ""]
     keyboard_rows = []
@@ -403,6 +390,27 @@ async def handle_text_task(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data.pop("admin_package_step", None)
             await update.effective_message.reply_text(f"✅ Товар создан!\nНазвание: {title}\nРешений: {amount}\nЦена: {stars} ⭐")
             await show_admin_packages(update.effective_message)
+            return
+
+    admin_balance_step = context.user_data.get("admin_balance_step")
+    if admin_balance_step and is_admin(user_id):
+        if admin_balance_step == "user_id":
+            try: target_id = int(text)
+            except ValueError: return await update.effective_message.reply_text("Введи корректный числовой ID:")
+            user_exists = get_user(target_id)
+            if not user_exists: return await update.effective_message.reply_text("Пользователь не найден в базе.")
+            context.user_data["admin_target_id"] = target_id
+            context.user_data["admin_balance_step"] = "amount"
+            await update.effective_message.reply_text("Сколько решений начислить? Введи целое число:")
+            return
+        if admin_balance_step == "amount":
+            try: amount = int(text)
+            except ValueError: return await update.effective_message.reply_text("Введи число:")
+            target_id = context.user_data.pop("admin_target_id")
+            context.user_data.pop("admin_balance_step", None)
+            with db_connect() as conn:
+                conn.execute("UPDATE users SET bonus_requests=bonus_requests+? WHERE user_id=?", (amount, target_id))
+            await update.effective_message.reply_text(f"✅ Начислено {amount} решений пользователю {target_id}.")
             return
 
     user = get_user(user_id)
