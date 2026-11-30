@@ -35,8 +35,8 @@ def clean_env(value: Optional[str]) -> str:
 TELEGRAM_TOKEN = clean_env(os.getenv("TELEGRAM_TOKEN"))
 GEMINI_API_KEY = clean_env(os.getenv("GEMINI_API_KEY"))
 ADMIN_ID_RAW = clean_env(os.getenv("ADMIN_ID"))
-# ИСПРАВЛЕНО: Теперь по умолчанию используется рабочая модель gemini-2.0-flash
-GEMINI_MODEL = clean_env(os.getenv("GEMINI_MODEL")) or "gemini-2.0-flash"
+GEMINI_MODEL = clean_env(os.getenv("GEMINI_MODEL")) or "gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODEL = clean_env(os.getenv("GEMINI_FALLBACK_MODEL")) or "gemini-3.1-flash-lite"
 DB_PATH = os.getenv("DB_PATH", "users.db").strip() or "users.db"
 FREE_DAILY_LIMIT = 3
 
@@ -373,40 +373,46 @@ def get_package(package_id: str):
     return {"title": row[0], "amount": int(row[1]), "stars": int(row[2])} if row else None
 
 
-# -------------------- GEMINI (С ИСПРАВЛЕННЫМ ПОВТОРОМ ПРИ ОШИБКАХ) --------------------
+# -------------------- GEMINI (С ПЕРЕКЛЮЧЕНИЕМ МОДЕЛЕЙ) --------------------
 
 async def generate_content(contents):
     if client is None:
         raise RuntimeError("На сервере не задан GEMINI_API_KEY.")
         
-    max_retries = 3
-    for attempt in range(max_retries):
-        try:
-            response = await client.aio.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=contents,
-                config=types.GenerateContentConfig(temperature=0.4),
-            )
-            if not response.text:
-                raise RuntimeError("Gemini вернул пустой ответ.")
-            return response.text.strip()
-        except Exception as e:
-            raw_error = str(e).lower()
-            # Если сервера Google перегружены (503), ждем и пробуем снова
-            if ("503" in raw_error or "unavailable" in raw_error or "429" in raw_error) and attempt < max_retries - 1:
-                wait_time = 2 ** (attempt + 1)
-                logger.warning(f"Gemini временно недоступен. Ждём {wait_time} сек и пробуем снова...")
-                await asyncio.sleep(wait_time)
-                continue
-            # Если не 503 или попытки кончились — пробрасываем ошибку
-            raise e
+    models_to_try = [GEMINI_MODEL, GEMINI_FALLBACK_MODEL]
+    
+    for model_name in models_to_try:
+        for attempt in range(3):
+            try:
+                response = await client.aio.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=types.GenerateContentConfig(temperature=0.4),
+                )
+                if not response.text:
+                    raise RuntimeError("Gemini вернул пустой ответ.")
+                return response.text.strip()
+            except Exception as e:
+                raw_error = str(e).lower()
+                if ("503" in raw_error or "unavailable" in raw_error or "429" in raw_error):
+                    if attempt < 2:
+                        wait_time = 2 ** (attempt + 1)
+                        logger.warning(f"Модель {model_name} недоступна (попытка {attempt+1}). Ждём {wait_time} сек...")
+                        await asyncio.sleep(wait_time)
+                        continue
+                    else:
+                        logger.warning(f"Модель {model_name} не ответила после 3 попыток. Пробуем запасную...")
+                        break
+                else:
+                    raise e
+    raise RuntimeError("Все доступные модели Gemini сейчас перегружены. Попробуйте позже.")
 
 
 def friendly_ai_error(error: Exception) -> str:
     logger.exception("Gemini error: %s", error)
     raw = str(error).lower()
     if "404" in raw or "not found" in raw:
-        return "Не найдена модель Gemini. Проверь GEMINI_MODEL в настройках Railway (должно быть gemini-2.0-flash)."
+        return "Не найдена модель Gemini. Проверь GEMINI_MODEL в настройках Railway."
     if "429" in raw or "resource_exhausted" in raw or "quota" in raw:
         return "Сейчас превышен лимит запросов к Gemini. Попробуй немного позже."
     if "api key" in raw or "401" in raw or "403" in raw or "permission" in raw:
@@ -1277,7 +1283,6 @@ async def ask_style(message):
 # -------------------- ERROR HANDLER --------------------
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
-    # ИСПРАВЛЕНО: Игнорируем ошибку 409 Conflict (когда запущено два бота), чтобы не спамить
     if context.error and "Conflict" in str(context.error):
         logger.warning("Обнаружена ошибка 409 Conflict! Возможно, запущено несколько копий бота.")
         return
@@ -1325,7 +1330,7 @@ def main():
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text_task))
     application.add_error_handler(error_handler)
 
-    logger.info("GDZ bot starting. Gemini model: %r; DB: %s", GEMINI_MODEL, DB_PATH)
+    logger.info("GDZ bot starting. Gemini models: %r (fallback: %r); DB: %s", GEMINI_MODEL, GEMINI_FALLBACK_MODEL, DB_PATH)
     application.run_polling()
 
 
