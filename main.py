@@ -2,6 +2,7 @@ import os
 import logging
 import sqlite3
 import threading
+import asyncio
 from flask import Flask
 import google.generativeai as genai
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -234,8 +235,15 @@ async def handle_edit_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def main():
     init_db()
-    # Запускаем сайт-заглушку в фоне
+    # Запускаем Flask-заглушку в фоновом потоке
     threading.Thread(target=run_web, daemon=True).start()
+    
+    # 🔧 КЛЮЧЕВОЕ ИСПРАВЛЕНИЕ: создаем и устанавливаем цикл событий в главном потоке
+    try:
+        loop = asyncio.get_event_loop()
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
     
     app = Application.builder().token(TELEGRAM_TOKEN).build()
 
