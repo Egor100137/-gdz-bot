@@ -29,7 +29,13 @@ logger = logging.getLogger("gdz_bot")
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 ADMIN_ID_RAW = os.getenv("ADMIN_ID", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+# Railway Variables can accidentally contain tabs/newlines copied with the value.
+# Strip surrounding whitespace and reject remaining control characters before
+# the model name is used to build the Gemini request URL.
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+GEMINI_MODEL = "".join(ch for ch in GEMINI_MODEL if ch.isprintable() and ch not in "\r\n\t")
+if not GEMINI_MODEL:
+    GEMINI_MODEL = "gemini-3.8-flash"
 DB_PATH = os.getenv("DB_PATH", "users.db")
 DEFAULT_FREE_LIMIT = 3
 DEFAULT_FREE_INTERVAL_HOURS = 24
@@ -1547,7 +1553,7 @@ def main():
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text_task))
     application.add_error_handler(error_handler)
 
-    logger.info("GDZ bot starting. Gemini model: %s; DB: %s", GEMINI_MODEL, DB_PATH)
+    logger.info("GDZ bot starting. Gemini model: %r; DB: %s", GEMINI_MODEL, DB_PATH)
     application.run_polling()
 
 
