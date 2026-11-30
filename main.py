@@ -30,7 +30,7 @@ def clean_env(value: Optional[str]) -> str:
 TELEGRAM_TOKEN = clean_env(os.getenv("TELEGRAM_TOKEN"))
 GEMINI_API_KEY = clean_env(os.getenv("GEMINI_API_KEY"))
 ADMIN_ID_RAW = clean_env(os.getenv("ADMIN_ID"))
-GEMINI_MODEL = clean_env(os.getenv("GEMINI_MODEL")) or "gemini-1.5-flash"
+GEMINI_MODEL = "gemini-1.5-flash"
 DB_PATH = os.getenv("DB_PATH", "users.db").strip() or "users.db"
 FREE_DAILY_LIMIT = 3
 
