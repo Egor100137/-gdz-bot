@@ -25,7 +25,7 @@ from telegram.ext import (
     Application, CommandHandler, MessageHandler, CallbackQueryHandler,
     PreCheckoutQueryHandler, ContextTypes, filters
 )
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFont
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -101,7 +101,6 @@ def validate_class(class_name: str) -> Optional[str]:
 # -------------------- TEXT CLEANING --------------------
 # =========================================================================================
 def clean_ai_text(text):
-    """Убирает Markdown, HTML, LaTeX и лишние комментарии из чата."""
     text = re.sub(r'^#{1,6}\s*', '', text, flags=re.MULTILINE)
     text = text.replace('***', '').replace('**', '')
     text = re.sub(r'<[^>]+>', '', text)
@@ -110,7 +109,6 @@ def clean_ai_text(text):
     return text.strip()
 
 def prepare_text_for_notebook(text):
-    """Очищает текст перед отрисовкой, убирая мусор."""
     text = re.sub(r'^#{1,6}\s*', '', text, flags=re.MULTILINE)
     text = text.replace('***', '').replace('**', '')
     text = re.sub(r'(?i)^Шаг \d+.*?\.\s*', '', text, flags=re.MULTILINE)
@@ -121,25 +119,17 @@ def prepare_text_for_notebook(text):
 # -------------------- MATPLOTLIB IMAGE GENERATOR (ALISA STYLE) --------------------
 # =========================================================================================
 def create_math_image_matplotlib(text, watermark=WATERMARK_NAME):
-    """Рисует математику идеально ровно, как Алиса, используя matplotlib."""
-    # Разбиваем текст на строки
     lines = text.split('\n')
-    
-    # Создаем фигуру (белый фон)
     fig, ax = plt.subplots(figsize=(8, 11), dpi=150)
     ax.set_facecolor('white')
     fig.patch.set_facecolor('white')
-    
-    # Убираем оси
     ax.axis('off')
     
-    # Рисуем сетку (клетку)
     for x in range(0, 20):
         ax.axvline(x, color='#e0e0ff', linewidth=0.5, zorder=1)
     for y in range(0, 30):
         ax.axhline(y, color='#e0e0ff', linewidth=0.5, zorder=1)
         
-    # Координаты для текста
     x_pos = 1
     y_pos = 25
     line_height = 2.5
@@ -149,27 +139,18 @@ def create_math_image_matplotlib(text, watermark=WATERMARK_NAME):
             y_pos -= line_height
             continue
             
-        # Если это математическая строка (есть =, +, -, /, ^)
         if any(c in line for c in ['=', '+', '-', '/', '^', 'x', 'y']):
-            # Оборачиваем в LaTeX для красивого рендеринга
-            # Заменяем ^ на ^{} и / на \frac{}{} если это простая дробь
-            formatted_line = line
-            # Простая замена дробей для matplotlib (если есть формат a/b)
-            # Но лучше, если LLM выдаст сразу LaTeX. Мы его попросим об этом.
             try:
-                ax.text(x_pos, y_pos, f"${formatted_line}$", fontsize=14, va='top', ha='left', color='#000033', zorder=2, usetex=False)
+                ax.text(x_pos, y_pos, f"${line}$", fontsize=14, va='top', ha='left', color='#000033', zorder=2, usetex=False)
             except:
                 ax.text(x_pos, y_pos, line, fontsize=12, va='top', ha='left', color='#000033', zorder=2)
         else:
-            # Обычный текст (например, "Решение:")
             ax.text(x_pos, y_pos, line, fontsize=12, va='top', ha='left', color='#000033', zorder=2)
             
         y_pos -= line_height
         
-    # Водяной знак
     ax.text(19, 1, f"Решено в {watermark}", fontsize=8, color='#b0b0b0', ha='right', va='bottom', zorder=3)
     
-    # Сохраняем в буфер
     bio = io.BytesIO()
     plt.savefig(bio, format='png', bbox_inches='tight', pad_inches=0.5, facecolor='white')
     plt.close(fig)
@@ -198,7 +179,6 @@ def create_russian_image_pil(text, watermark=WATERMARK_NAME):
     img = Image.new('RGB', (width, height), color=(255, 255, 255))
     draw = ImageDraw.Draw(img)
     
-    # Линейка
     for y in range(50, height, 40): draw.line([(0, y), (width, y)], fill=(200, 220, 200), width=1)
     draw.line([(80, 0), (80, height)], fill=(255, 150, 150), width=2)
         
@@ -306,7 +286,11 @@ def init_db():
         
         conn.execute("DELETE FROM shop_packages")
         for package_id, package in DEFAULT_PACKAGES.items():
-            conn.execute("INSERT OR REPLACE INTO shop_packages VALUES (?, ?, ?, ?)", (package_id, package["title"], package["amount"], package["stars"]))
+            # ИСПРАВЛЕНИЕ ОШИБКИ: указываем названия колонок
+            conn.execute(
+                "INSERT OR REPLACE INTO shop_packages (package_id, title, amount, stars) VALUES (?, ?, ?, ?)", 
+                (package_id, package["title"], package["amount"], package["stars"])
+            )
         conn.execute("INSERT OR IGNORE INTO promos (code, uses_left, bonus_amount) VALUES ('SLEEP', 25, 15)")
 
 def get_user(user_id: int):
@@ -392,8 +376,6 @@ async def generate_content(contents, system_instruction=None):
             raise e
 
 async def smart_solve(task, level, name):
-    """Чистое решение как в Алисе."""
-    
     prompt_1 = (
         f"Ты — математик. Твоя цель — решить задание.\n"
         "ПРАВИЛА:\n"
@@ -567,7 +549,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         allowed, msg = consume_request(user_id, cost)
         if not allowed: await query.edit_message_text(f"❌ {msg}", reply_markup=shop_keyboard()); return
 
-        await query.edit_message_text("⏳ Решаю как Алиса...")
+        await query.edit_message_text("⏳ Решаю...")
         level = {"style_weak": "слабый", "style_medium": "средний", "style_strong": "сильный"}.get(data, "средний")
         is_math = any(k in task.lower() for k in ["дробь", "уравнени", "x", "y", "треугольник", "∠", "sin", "cos", "клетк", "^", "/", "a", "b", "c"])
         
@@ -593,11 +575,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             loop = asyncio.get_event_loop()
             if data == "draw_grid":
-                # Для математики используем Matplotlib (как у Алисы)
                 clean_sol = solution.replace("(ВНИМАНИЕ! ² И ³ — СТЕПЕНИ, ДРОБИ ЧЕРЕЗ /)", "")
                 img_io = await loop.run_in_executor(None, create_math_image_matplotlib, clean_sol, WATERMARK_NAME)
             else:
-                # Для русского используем PIL (с подчеркиваниями)
                 prompt = f"Оформи текст: подчеркни (_слово_) и подпиши части речи ([сущ.]). Текст:\n{solution}"
                 raw_sol = await generate_content(prompt, "Ты оформитель.")
                 clean_sol = prepare_text_for_notebook(raw_sol)
@@ -674,7 +654,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             try:
                 parts = text.split('|'); title = parts[0].strip(); amount = int(parts[1].strip()); stars = int(parts[2].strip())
                 pkg_id = f"custom_{uuid.uuid4().hex[:6]}"
-                with db_connect() as conn: conn.execute("INSERT INTO shop_packages VALUES (?, ?, ?, ?)", (pkg_id, title, amount, stars))
+                with db_connect() as conn: conn.execute("INSERT INTO shop_packages (package_id, title, amount, stars) VALUES (?, ?, ?, ?)", (pkg_id, title, amount, stars))
                 await update.message.reply_text(f"✅ Товар '{title}' добавлен!")
             except: await update.message.reply_text("❌ Формат: `Название | 100 | 50`")
             return
