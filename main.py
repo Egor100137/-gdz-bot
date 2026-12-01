@@ -53,6 +53,7 @@ except ValueError:
 
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
+# ОБНОВЛЕННЫЙ СПИСОК ПАКЕТОВ С ПОДПИСКАМИ
 DEFAULT_PACKAGES = {
     "pack_10": {"title": "10 решений", "amount": 10, "stars": 20},
     "pack_50": {"title": "50 решений", "amount": 50, "stars": 75},
@@ -207,7 +208,7 @@ def create_notebook_image(text, is_math=True):
             else:
                 current_x = x
                 for char in token:
-                    if char in "△∠∥°²³":
+                    if char in "△∠∥°":
                         font = font_math
                     else:
                         font = font_main
@@ -365,6 +366,7 @@ def init_db():
             )
         """)
         
+        # Очищаем старые пакеты и ставим новые цены
         conn.execute("DELETE FROM shop_packages")
         for package_id, package in DEFAULT_PACKAGES.items():
             conn.execute(
@@ -372,6 +374,7 @@ def init_db():
                 (package_id, package["title"], package["amount"], package["stars"]),
             )
             
+        # Создаем твой стартовый промокод SLEEP (25 активаций, 15 решений)
         conn.execute("""
             INSERT OR IGNORE INTO promos (code, uses_left, bonus_amount) 
             VALUES ('SLEEP', 25, 15)
@@ -507,8 +510,10 @@ def consume_request(user_id: int, cost: int = 1, require_paid: bool = False):
         sub_expires_at = row[1]
         sub_type = row[2]
         
+        # Проверка подписки
         if sub_expires_at and datetime.now() < datetime.fromisoformat(sub_expires_at):
             if sub_type == "sub_1m_15":
+                # Лимит 15 в день
                 row_daily = conn.execute(
                     "SELECT request_count FROM daily_usage WHERE user_id=? AND usage_date=?",
                     (user_id, today),
@@ -516,6 +521,7 @@ def consume_request(user_id: int, cost: int = 1, require_paid: bool = False):
                 used = row_daily[0] if row_daily else 0
                 if used >= 15:
                     return False, "Дневной лимит по подписке (15 решений) исчерпан."
+            # Если безлимит — пропускаем проверку
             return True, "OK (подписка)"
 
         if require_paid:
@@ -746,4 +752,3 @@ async def show_profile(message, user_id: int, first_name: str):
         f"Класс: {class_name or 'не указан'}\n"
         f"Подписка: {sub_info}\n"
         f"Дополнительные решения: {bonus}\n"
-        f"Бесплатный лимит: {FREE_DA
