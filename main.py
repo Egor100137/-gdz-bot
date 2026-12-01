@@ -10,6 +10,7 @@ import io
 import textwrap
 import urllib.request
 import random
+import json
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, time, timezone
 from typing import Optional
@@ -39,7 +40,8 @@ GEMINI_API_KEY = clean_env(os.getenv("GEMINI_API_KEY"))
 ADMIN_ID_RAW = clean_env(os.getenv("ADMIN_ID"))
 GEMINI_MODEL = clean_env(os.getenv("GEMINI_MODEL")) or "gemini-2.0-flash"
 DB_PATH = os.getenv("DB_PATH", "users.db").strip() or "users.db"
-BOT_USERNAME = clean_env(os.getenv("BOT_USERNAME")) or "GDZ-Помощник"
+BOT_NAME = "Гоша"
+WATERMARK_NAME = "ГДЗ-Помощник"
 
 FREE_DAILY_LIMIT = 2
 MSK_TZ = timezone(timedelta(hours=3))
@@ -62,10 +64,10 @@ DEFAULT_PACKAGES = {
 }
 
 MORNING_PHRASES = [
-    "☀️ Доброе утро! Просыпайся. Если сегодня контроша — не паникуй, у меня есть решения. 😉",
-    "☕ Вставай! Кофе не налью, но домашку решу. Заглядывай в меню, если училка зверствует.",
-    "🚀 Утро добрым не бывает, но с моей помощью ты сдашь всё вовремя. Что там у нас по списку?",
-    "😴 Просыпайся, соня! Пока ты спал, я прокачал свои нейросети. Скидывай задания, не парься.",
+    f"☀️ Доброе утро! Это {BOT_NAME}. Просыпайся! Если сегодня контроша — не паникуй, у меня есть решения. 😉",
+    f"☕ Вставай! Это {BOT_NAME}. Кофе не налью, но домашку решу. Заглядывай в меню, если училка зверствует.",
+    f"🚀 Утро добрым не бывает, но со мной ты сдашь всё вовремя. Что там у нас по списку?",
+    f"😴 Просыпайся, соня! Пока ты спал, я прокачал свои нейросети. Скидывай задания, не парься.",
 ]
 
 RUSSIAN_CITIES = list(set([
@@ -107,7 +109,6 @@ def validate_class(class_name: str) -> Optional[str]:
 
 # -------------------- ОЧИСТКА ТЕКСТА --------------------
 def clean_ai_text(text):
-    """Убирает Markdown, HTML и оставляет чистый текст."""
     text = re.sub(r'<[^>]+>', '', text)
     text = re.sub(r'\\[a-zA-Z]+', '', text)
     text = text.replace('$', '').replace('**', '').replace('*', '')
@@ -130,7 +131,7 @@ def get_handwriting_font(size=32):
         except: continue
     return ImageFont.load_default()
 
-def create_notebook_image(text, is_math=True, bot_name="GDZ"):
+def create_notebook_image(text, is_math=True, watermark=WATERMARK_NAME):
     width, height = 1000, 1400
     img = Image.new('RGB', (width, height), color=(255, 255, 255))
     draw = ImageDraw.Draw(img)
@@ -148,7 +149,7 @@ def create_notebook_image(text, is_math=True, bot_name="GDZ"):
     except: font_math = font_main
 
     wm_font = get_handwriting_font(24)
-    wm_text = f"Решено в {bot_name}"
+    wm_text = f"Решено в {watermark}"
     bbox = draw.textbbox((0, 0), wm_text, font=wm_font)
     draw.text((width - (bbox[2] - bbox[0]) - 30, height - 40), wm_text, font=wm_font, fill=(180, 180, 180))
 
@@ -267,6 +268,7 @@ def init_db():
         conn.execute("CREATE TABLE IF NOT EXISTS promo_uses (user_id INTEGER NOT NULL, code TEXT NOT NULL, redeemed_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (user_id, code))")
         conn.execute("CREATE TABLE IF NOT EXISTS daily_usage (user_id INTEGER NOT NULL, usage_date TEXT NOT NULL, request_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, usage_date))")
         conn.execute("CREATE TABLE IF NOT EXISTS shop_packages (package_id TEXT PRIMARY KEY, title TEXT NOT NULL, amount INTEGER NOT NULL, stars INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1)")
+        conn.execute("CREATE TABLE IF NOT EXISTS star_payments (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, package_id TEXT NOT NULL, stars INTEGER NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)")
         
         conn.execute("DELETE FROM shop_packages")
         for package_id, package in DEFAULT_PACKAGES.items():
@@ -376,19 +378,26 @@ async def generate_content(contents, system_instruction=None):
             raise e
 
 # -------------------- UI --------------------
-def main_menu_keyboard():
-    return InlineKeyboardMarkup([
+# ВОТ ЗДЕСЬ МАГИЯ: Меню зависит от того, кто его запросил
+def main_menu_keyboard(user_id: int):
+    keyboard = [
         [InlineKeyboardButton("🚀 Решить задание", callback_data="menu_solve")],
-        [InlineKeyboardButton("💬 Поболтать", callback_data="menu_chat")],
+        [InlineKeyboardButton("💬 Поболтать с Гошей", callback_data="menu_chat")],
         [InlineKeyboardButton("👤 Мой профиль", callback_data="menu_profile"), InlineKeyboardButton("💎 Баланс", callback_data="menu_balance")],
         [InlineKeyboardButton("🛒 Магазин", callback_data="shop_open"), InlineKeyboardButton("🎁 Промокод", callback_data="menu_promo")],
         [InlineKeyboardButton("📂 Мои работы (стиль)", callback_data="menu_works"), InlineKeyboardButton("🤖 О боте", callback_data="menu_about")],
         [InlineKeyboardButton("🆘 Поддержка", callback_data="menu_support")],
-    ])
+    ]
+    # Если это ты, добавляем кнопку админки
+    if user_id == ADMIN_ID:
+        keyboard.append([InlineKeyboardButton("👑 Админ-панель", callback_data="admin_panel")])
+    
+    return InlineKeyboardMarkup(keyboard)
 
 def profile_keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("✏️ Изменить город", callback_data="edit_city"), InlineKeyboardButton("✏️ Изменить класс", callback_data="edit_class")],
+        [InlineKeyboardButton("✏️ Изменить школу", callback_data="edit_school")],
         [InlineKeyboardButton("📂 Мои работы (стиль)", callback_data="menu_works")],
         [InlineKeyboardButton("⬅️ На главную", callback_data="menu_home")],
     ])
@@ -414,15 +423,27 @@ def balance_text(user_id: int, nickname: str):
 # -------------------- BACKGROUND --------------------
 async def send_morning_message(context: ContextTypes.DEFAULT_TYPE):
     users = get_all_registered_users()
-    kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔥 Решить задачу", callback_data="menu_solve")], [InlineKeyboardButton("🛒 Купить пакет", callback_data="shop_open")]])
     for user_id in users:
         try:
+            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔥 Решить задачу", callback_data="menu_solve")], [InlineKeyboardButton("🛒 Купить пакет", callback_data="shop_open")]])
             user = get_user(user_id)
             name = user[7] if user and user[7] else "друг"
             phrase = random.choice(MORNING_PHRASES).replace("школьник", name)
             await context.bot.send_message(chat_id=user_id, text=phrase, reply_markup=kb)
             await asyncio.sleep(0.05)
         except Exception: pass
+
+async def do_admin_broadcast(context: ContextTypes.DEFAULT_TYPE, text: str):
+    users = get_all_registered_users()
+    count = 0
+    for user_id in users:
+        try:
+            await context.bot.send_message(chat_id=user_id, text=text)
+            count += 1
+            await asyncio.sleep(0.05)
+        except Exception: pass
+    if ADMIN_ID:
+        await context.bot.send_message(chat_id=ADMIN_ID, text=f"✅ Рассылка завершена! Отправлено: {count} пользователям.")
 
 # -------------------- HANDLERS --------------------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -431,13 +452,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = get_user(user_id)
     context.user_data.clear()
     
-    if not user or user[4]:
+    if not user or user[4] or not user[0] or not user[2]:
         with db_connect() as conn: conn.execute("UPDATE users SET registration_step='nickname' WHERE user_id=?", (user_id,))
-        await update.message.reply_text("👋 Здарова! Я твой карманный помощник по домахе.\n\nКак мне к тебе обращаться? (Напиши свое имя или ник):")
+        await update.message.reply_text(f"👋 Здарова! Я {BOT_NAME}, твой карманный помощник по домахе.\n\nКак мне к тебе обращаться? (Напиши свое имя или ник):")
         return
     
     name = user[7] or "друг"
-    await update.message.reply_text(f"👋 О, с возвращением, {name}! Выбирай, что будем делать:", reply_markup=main_menu_keyboard())
+    await update.message.reply_text(f"👋 О, с возвращением, {name}! Выбирай, что будем делать:", reply_markup=main_menu_keyboard(user_id))
 
 async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -449,16 +470,44 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     context.user_data.pop('awaiting_promo', None)
     context.user_data.pop('awaiting_support', None)
+    context.user_data.pop('admin_chat_mode', None)
 
+    # --- ГЛАВНОЕ МЕНЮ ---
     if data == "menu_home":
-        await query.edit_message_text(f"Главное меню, {name}. Что делаем?", reply_markup=main_menu_keyboard())
+        await query.edit_message_text(f"Главное меню, {name}. Что делаем?", reply_markup=main_menu_keyboard(user_id))
+        
+    # --- АДМИНКА ИЗ ГЛАВНОГО МЕНЮ ---
+    elif data == "admin_panel":
+        if user_id != ADMIN_ID:
+            await query.edit_message_text("⛔ У тебя нет доступа к этой панели.")
+            return
+        await query.edit_message_text("👑 Панель администратора:", reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("💬 Дать задачу/Вопрос Гоше", callback_data="admin_chat")],
+            [InlineKeyboardButton("🎟 Промокоды", callback_data="admin_promos")],
+            [InlineKeyboardButton("📊 Статистика", callback_data="admin_stats")],
+            [InlineKeyboardButton("⬅️ На главную", callback_data="menu_home")]
+        ]))
+
+    elif data == "admin_chat":
+        await query.edit_message_text("💬 Напиши мне задачу или вопрос одним сообщением.\n\nНапример:\n`Сделай рассылку: Всем привет, готовьтесь к контрольной!`\n`Сколько у нас юзеров и выручка?`", parse_mode='Markdown')
+        context.user_data['admin_chat_mode'] = True
+    elif data == "admin_promos":
+        await query.edit_message_text("Для создания промокода:\n`/create_promo КОД БОНУС АКТИВАЦИИ`", parse_mode='Markdown')
+    elif data == "admin_stats":
+        with db_connect() as conn:
+            uc = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            pc = conn.execute("SELECT COUNT(*) FROM star_payments").fetchone()[0]
+            rev = conn.execute("SELECT SUM(stars) FROM star_payments").fetchone()[0] or 0
+        await query.edit_message_text(f"📊 Пользователей: {uc}\nПокупок: {pc}\nВыручка: {rev} ⭐", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Назад", callback_data="admin_panel")]]))
+
+    # --- ОСТАЛЬНОЕ МЕНЮ ---
     elif data == "menu_chat":
-        await query.edit_message_text("💬 Я весь внимание! Спрашивай что угодно: как дела, что нового, как настроение. Или просто расскажи, как прошел день.")
+        await query.edit_message_text(f"💬 Я {BOT_NAME}, весь внимание! Спрашивай что угодно: как дела, что нового, как настроение. Или просто расскажи, как прошел день.")
         context.user_data['chat_mode'] = True
     elif data == "menu_profile":
-        await query.edit_message_text(f"👤 Твой профиль:\n\n🧑 Имя: {name}\n🌍 Город: {user[0]}\n🏫 Школа: {user[1]}\n🎓 Класс: {user[2]}", reply_markup=profile_keyboard())
+        await query.edit_message_text(f"👤 Твой профиль:\n\n🧑 Имя: {name}\n🌍 Город: {user[0] or 'не указан'}\n🏫 Школа: {user[1] or 'не указана'}\n🎓 Класс: {user[2] or 'не указан'}", reply_markup=profile_keyboard())
     elif data == "menu_balance":
-        await query.edit_message_text(balance_text(user_id, name), reply_markup=main_menu_keyboard())
+        await query.edit_message_text(balance_text(user_id, name), reply_markup=main_menu_keyboard(user_id))
     elif data == "menu_promo":
         await query.edit_message_text("🎁 Введи промокод (или /cancel для отмены):")
         context.user_data['awaiting_promo'] = True
@@ -469,7 +518,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("🆘 Опиши проблему одним сообщением. Я передам админу.")
         context.user_data['awaiting_support'] = True
     elif data == "menu_about":
-        await query.edit_message_text("🤖 **Что я умею?**\n\n✅ Решаю домашки, пишу сочинения, рисую на листочках.\n💬 Могу поболтать с тобой о жизни.\n⚠️ **Чего не умею?** Плохо вижу размытые фото.", parse_mode='Markdown')
+        await query.edit_message_text(f"🤖 **Обо мне:**\nМеня зовут {BOT_NAME}. Я решаю домашки, пишу сочинения и рисую на листочках.\n\n✅ **Умею:** Решать задачи, оформлять как в тетради.\n💬 **Поболтать:** Спроси как у меня дела!\n⚠️ **Не умею:** Читать размытые фото.", parse_mode='Markdown')
     elif data == "shop_open":
         await query.edit_message_text("🛒 Магазин решений:", reply_markup=shop_keyboard())
     elif data.startswith("buy:"):
@@ -486,6 +535,15 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "work_add":
         await query.edit_message_text("Напиши название предмета (например, Алгебра):")
         context.user_data['work_step'] = 'subject'
+    elif data == "edit_city":
+        context.user_data['editing_profile'] = 'region'
+        await query.edit_message_text("Напиши свой новый город (например, Москва):")
+    elif data == "edit_class":
+        context.user_data['editing_profile'] = 'class_name'
+        await query.edit_message_text("Напиши свой новый класс (например, 9А):")
+    elif data == "edit_school":
+        context.user_data['editing_profile'] = 'school'
+        await query.edit_message_text("Напиши номер или название своей школы:")
     elif data.startswith("style_"):
         context.user_data['chat_mode'] = False
         task = context.user_data.get("current_task")
@@ -540,20 +598,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         try:
             loop = asyncio.get_event_loop()
-            img_io = await loop.run_in_executor(None, create_notebook_image, clean_sol, data == "draw_grid", BOT_USERNAME)
+            img_io = await loop.run_in_executor(None, create_notebook_image, clean_sol, data == "draw_grid", WATERMARK_NAME)
             await query.message.reply_photo(photo=InputFile(img_io, filename="notebook.png"), caption="Держи! Перепиши своей рукой 😉")
         except Exception: await query.message.reply_text("Не удалось нарисовать.")
-
-    # Админка
-    elif data == "admin_back":
-        await query.edit_message_text("👑 Панель админа:", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎟 Промокоды", callback_data="admin_promos")], [InlineKeyboardButton("📊 Статистика", callback_data="admin_stats")]]))
-    elif data == "admin_promos":
-        await query.edit_message_text("Для создания промокода:\n`/create_promo КОД БОНУС АКТИВАЦИИ`", parse_mode='Markdown')
-    elif data == "admin_stats":
-        with db_connect() as conn:
-            uc = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-            pc = conn.execute("SELECT COUNT(*) FROM star_payments").fetchone()[0]
-        await query.edit_message_text(f"📊 Пользователей: {uc}\nПокупок: {pc}")
 
 async def precheckout_callback(update: Update, context: ContextTypes.DEFAULT_TYPE): await update.pre_checkout_query.answer(ok=True)
 
@@ -564,15 +611,19 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
         days = 30 if "1m" in package_id else (90 if "3m" in package_id else 180)
         expires = (datetime.now() + timedelta(days=days)).isoformat()
         with db_connect() as conn: conn.execute("UPDATE users SET sub_expires_at=?, sub_type=? WHERE user_id=?", (expires, package_id, user_id))
-        await update.message.reply_text(f"✅ Огонь! Подписка активирована.")
+        await update.message.reply_text(f"✅ Огонь! Подписка активирована.", reply_markup=main_menu_keyboard(user_id))
     else:
         with db_connect() as conn: conn.execute("UPDATE users SET bonus_requests=bonus_requests+? WHERE user_id=?", (package["amount"], user_id))
-        await update.message.reply_text(f"✅ Оплата прошла! Начислил {package['amount']} решений.")
+        await update.message.reply_text(f"✅ Оплата прошла! Начислил {package['amount']} решений.", reply_markup=main_menu_keyboard(user_id))
 
 async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID: return
     context.user_data.clear()
-    await update.message.reply_text("👑 Панель администратора:", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎟 Промокоды", callback_data="admin_promos")], [InlineKeyboardButton("📊 Статистика", callback_data="admin_stats")]]))
+    await update.message.reply_text("👑 Панель администратора:", reply_markup=InlineKeyboardMarkup([
+        [InlineKeyboardButton("💬 Дать задачу/Вопрос Гоше", callback_data="admin_chat")],
+        [InlineKeyboardButton("🎟 Промокоды", callback_data="admin_promos")],
+        [InlineKeyboardButton("📊 Статистика", callback_data="admin_stats")]
+    ]))
 
 async def create_promo_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID: return
@@ -584,14 +635,67 @@ async def create_promo_command(update: Update, context: ContextTypes.DEFAULT_TYP
 
 async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear()
-    await update.message.reply_text("Действие отменено.", reply_markup=main_menu_keyboard())
+    await update.message.reply_text("Действие отменено.", reply_markup=main_menu_keyboard(update.effective_user.id))
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     user = get_user(user_id)
     text = update.message.text.strip()
 
-    # Регистрация
+    # АДМИН-РЕЖИМ
+    if user_id == ADMIN_ID and context.user_data.get('admin_chat_mode'):
+        context.user_data['admin_chat_mode'] = False
+        await update.message.reply_text("🧠 Анализирую твою задачу...")
+        
+        admin_prompt = (
+            "Ты — Гоша, умный ИИ-ассистент администратора телеграм-бота. Твой создатель (админ) пишет тебе задачу.\n"
+            "Тебе нужно проанализировать его сообщение и вернуть СТРОГО JSON (без ```json и т.д.):\n"
+            '1. Если он просит сделать рассылку: {"action": "broadcast", "text": "Текст рассылки"}\n'
+            '2. Если он спрашивает про статистику/пользователей/выручку: {"action": "stats"}\n'
+            '3. Если он задает любой другой вопрос: {"action": "reply", "text": "Твой ответ"}\n'
+        )
+        
+        try:
+            ai_response = await generate_content(text, admin_prompt)
+            ai_response = ai_response.replace("```json", "").replace("```", "").strip()
+            data = json.loads(ai_response)
+            
+            if data.get("action") == "broadcast":
+                await update.message.reply_text(f"🚀 Запускаю рассылку:\n\n{data.get('text')}")
+                asyncio.create_task(do_admin_broadcast(context, data.get('text')))
+            elif data.get("action") == "stats":
+                with db_connect() as conn:
+                    uc = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+                    pc = conn.execute("SELECT COUNT(*) FROM star_payments").fetchone()[0]
+                    rev = conn.execute("SELECT SUM(stars) FROM star_payments").fetchone()[0] or 0
+                await update.message.reply_text(f"📊 Твоя статистика, босс:\n\n👥 Пользователей: {uc}\n💳 Покупок: {pc}\n💰 Выручка: {rev} ⭐")
+            else:
+                await update.message.reply_text(f"🤖 {data.get('text', 'Я тебя понял, но не знаю, как это сделать.')}")
+        except Exception as e:
+            await update.message.reply_text(f"❌ Не смог распарсить задачу. Ошибка: {e}")
+        return
+
+    # РЕДАКТИРОВАНИЕ ПРОФИЛЯ
+    if context.user_data.get('editing_profile'):
+        field = context.user_data.pop('editing_profile')
+        if field == 'region':
+            city = validate_city(text)
+            if city:
+                update_registration(user_id, 'region', city, user[4] if user else '')
+                await update.message.reply_text(f"✅ Город изменен на {city}.", reply_markup=main_menu_keyboard(user_id))
+            else: await update.message.reply_text("Город не распознан. Попробуй ещё раз:")
+        elif field == 'class_name':
+            cls = validate_class(text)
+            if cls:
+                update_registration(user_id, 'class_name', cls, user[4] if user else '')
+                await update.message.reply_text(f"✅ Класс изменен на {cls}.", reply_markup=main_menu_keyboard(user_id))
+            else: await update.message.reply_text("Неверный формат. Напиши, например, 9А:")
+        elif field == 'school':
+            update_registration(user_id, 'school', text, user[4] if user else '')
+            await update.message.reply_text(f"✅ Школа изменена на {text}.", reply_markup=main_menu_keyboard(user_id))
+        return
+
+    # РЕГИСТРАЦИЯ
     if user and user[4]:
         if user[4] == 'nickname':
             update_registration(user_id, 'nickname', text, 'region')
@@ -611,48 +715,45 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 update_registration(user_id, 'class_name', cls, '')
                 finish_registration(user_id)
                 name = get_user(user_id)[7]
-                await update.message.reply_text(f"✅ Профиль настроен, {name}!", reply_markup=main_menu_keyboard())
+                await update.message.reply_text(f"✅ Профиль настроен, {name}!", reply_markup=main_menu_keyboard(user_id))
             else: await update.message.reply_text("Неверный формат. Напиши, например, 9А:")
         return
 
-    # Промокоды и поддержка
+    # ПРОМО И ПОДДЕРЖКА
     if context.user_data.get('awaiting_promo'):
         context.user_data['awaiting_promo'] = False
         ok, msg = redeem_promo(user_id, text)
-        await update.message.reply_text(("🎉 " if ok else "❌ ") + msg, reply_markup=main_menu_keyboard()); return
+        await update.message.reply_text(("🎉 " if ok else "❌ ") + msg, reply_markup=main_menu_keyboard(user_id)); return
 
     if context.user_data.get('awaiting_support'):
         context.user_data['awaiting_support'] = False
         if ADMIN_ID: await context.bot.send_message(ADMIN_ID, f"🆘 Вопрос от {user_id}: {text}")
-        await update.message.reply_text("✅ Вопрос отправлен админу.", reply_markup=main_menu_keyboard()); return
+        await update.message.reply_text("✅ Вопрос отправлен админу.", reply_markup=main_menu_keyboard(user_id)); return
 
     if context.user_data.get('work_step') == 'subject':
         context.user_data['work_subject'] = text
         context.user_data['work_step'] = 'photo'
         await update.message.reply_text("Отправь фото этой работы:"); return
 
-    # РЕЖИМ БОЛТОВНИ (если нажата кнопка "Поболтать" или если текст похож на приветствие)
+    # БОЛТОВНЯ ИЛИ ЗАДАЧА
     name = user[7] if user and user[7] else "друг"
-    
-    # Проверка, если пользователь просто болтает
-    chat_keywords = ["привет", "как дела", "как жизнь", "что делаешь", "как настроение", "спасибо", "ты кто", "как тебя зовут"]
+    chat_keywords = ["привет", "как дела", "как жизнь", "что делаешь", "как настроение", "спасибо", "ты кто", "как тебя зовут", "гоша"]
     is_greeting = any(kw in text.lower() for kw in chat_keywords)
     
     if context.user_data.get('chat_mode') or is_greeting:
-        context.user_data['chat_mode'] = False # Сбрасываем после ответа, чтобы не мешать решать
+        context.user_data['chat_mode'] = False
         chat_prompt = (
-            f"Ты — крутой, позитивный и немного дерзкий школьный ИИ-помощник. Твоего собеседника зовут {name}.\n"
+            f"Ты — {BOT_NAME}, крутой, позитивный и немного дерзкий школьный ИИ-помощник. Твоего собеседника зовут {name}.\n"
             "Ты помогаешь с домашкой, но сейчас с тобой просто болтают. Ответь дружелюбно, с юмором, по-пацански (но без мата).\n"
             "Если тебя спрашивают про дела, расскажи, что 'решаешь домашки 24/7 и кайфуешь'. Будь краток (1-3 предложения)."
         )
         try:
             response = await generate_content(text, chat_prompt)
-            await update.message.reply_text(response, reply_markup=main_menu_keyboard())
+            await update.message.reply_text(response, reply_markup=main_menu_keyboard(user_id))
         except:
-            await update.message.reply_text("Чет меня переклинило. Давай еще раз?", reply_markup=main_menu_keyboard())
+            await update.message.reply_text("Чет меня переклинило. Давай еще раз?", reply_markup=main_menu_keyboard(user_id))
         return
 
-    # Если это не болтовня — значит это задача
     context.user_data['current_task'] = text
     kb = InlineKeyboardMarkup([
         [InlineKeyboardButton("😴 Слабый (1 шт)", callback_data="style_weak")],
@@ -673,7 +774,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         subject = context.user_data['work_subject']; photo = update.message.photo[-1]
         add_user_work(user_id, subject, "Фото", photo.file_id)
         context.user_data['work_step'] = None
-        await update.message.reply_text("✅ Работа сохранена!", reply_markup=main_menu_keyboard()); return
+        await update.message.reply_text("✅ Работа сохранена!", reply_markup=main_menu_keyboard(user_id)); return
 
     msg = await update.message.reply_text("👀 Смотрю на фото, распознаю...")
     try:
