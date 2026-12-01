@@ -125,27 +125,30 @@ def parse_duration(text: str) -> Optional[str]:
 
 # -------------------- НЕЙРО-ХУДОЖНИК (ГЕНЕРАЦИЯ ЛИСТА) --------------------
 
-def get_handwriting_font(size=32):
-    # Используем DejaVuSans, он 100% поддерживает кириллицу и спецсимволы на Linux
-    font_paths = [
+def get_font(size=32):
+    font_path = "Roboto-Regular.ttf"
+    if not os.path.exists(font_path):
+        try:
+            url = "https://github.com/google/fonts/raw/main/apache/roboto/Roboto-Regular.ttf"
+            urllib.request.urlretrieve(url, font_path)
+        except Exception as e:
+            logger.error(f"Не удалось скачать Roboto: {e}")
+            
+    if os.path.exists(font_path):
+        try:
+            return ImageFont.truetype(font_path, size)
+        except:
+            pass
+
+    system_fonts = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     ]
-    for fp in font_paths:
+    for fp in system_fonts:
         try:
             return ImageFont.truetype(fp, size)
         except:
             continue
-            
-    # Крайний случай - скачиваем
-    font_path = "handwriting.ttf"
-    if not os.path.exists(font_path):
-        try:
-            url = "https://github.com/googlefonts/caveat/raw/master/fonts/ttf/Caveat-Regular.ttf"
-            urllib.request.urlretrieve(url, font_path)
-            return ImageFont.truetype(font_path, size)
-        except Exception as e:
-            logger.error(f"Не удалось скачать шрифт: {e}")
             
     return ImageFont.load_default()
 
@@ -164,11 +167,8 @@ def create_notebook_image(text, is_math=True):
             draw.line([(0, y), (width, y)], fill=(200, 220, 200), width=1)
         draw.line([(80, 0), (80, height)], fill=(255, 150, 150), width=2)
         
-    font_main = get_handwriting_font(32)
-    try:
-        font_math = ImageFont.truetype("DejaVuSans.ttf", 28)
-    except:
-        font_math = font_main
+    font_main = get_font(32)
+    font_math = get_font(28)
         
     margin_x = 100 if not is_math else 50
     margin_y = 50
@@ -189,7 +189,6 @@ def create_notebook_image(text, is_math=True):
             break
         
         x = margin_x
-        # Более точный парсер дробей [числитель/знаменатель]
         tokens = re.split(r'(\[[^\[\]]+/[^\[\]]+\]|\s+)', line)
         
         for token in tokens:
@@ -198,22 +197,21 @@ def create_notebook_image(text, is_math=True):
                 
             if token.startswith('[') and token.endswith(']') and '/' in token:
                 frac = token[1:-1]
-                # Берем первое вхождение слэша
                 num, den = frac.split('/', 1)
                 
                 bbox_num = draw.textbbox((0, 0), num, font=font_main)
                 w_num = bbox_num[2] - bbox_num[0]
                 bbox_den = draw.textbbox((0, 0), den, font=font_main)
                 w_den = bbox_den[2] - bbox_den[0]
-                token_width = max(w_num, w_den) + 20
+                
+                token_width = max(w_num, w_den) + 30
                 
                 if x + token_width > width - 50:
                     y += line_height
                     x = margin_x
                     
-                # Рисуем дробь
                 draw.text((x + (token_width - w_num)/2, y - 15), num, font=font_main, fill=(0, 0, 100))
-                draw.line([(x + 5, y + 20), (x + token_width - 5, y + 20)], fill=(0, 0, 100), width=2)
+                draw.line([(x + 5, y + 20), (x + token_width - 5, y + 20)], fill=(0, 0, 100), width=3)
                 draw.text((x + (token_width - w_den)/2, y + 25), den, font=font_main, fill=(0, 0, 100))
                 
                 x += token_width + 10
@@ -237,11 +235,7 @@ def create_notebook_image(text, is_math=True):
                 
         y += line_height
         
-    # ВОДЯНОЙ ЗНАК
-    try:
-        watermark_font = ImageFont.truetype("DejaVuSans.ttf", 20)
-    except:
-        watermark_font = font_math
+    watermark_font = get_font(20)
     draw.text((width - 250, height - 40), "@vyruchalka_gdz_bot", font=watermark_font, fill=(180, 180, 180))
         
     bio = io.BytesIO()
@@ -675,8 +669,8 @@ def friendly_ai_error(error: Exception) -> str:
 
 # -------------------- UI: PROFILE / SHOP / WORKS --------------------
 
-def main_menu_keyboard():
-    return InlineKeyboardMarkup([
+def main_menu_keyboard(user_id: int = 0):
+    keyboard = [
         [InlineKeyboardButton("📝 Решить задание", callback_data="menu_solve")],
         [
             InlineKeyboardButton("👤 Профиль", callback_data="menu_profile"),
@@ -691,7 +685,10 @@ def main_menu_keyboard():
             InlineKeyboardButton("ℹ️ О нас", callback_data="menu_about"),
         ],
         [InlineKeyboardButton("🆘 Хелпер (Поддержка)", callback_data="menu_help_support")],
-    ])
+    ]
+    if ADMIN_ID and user_id == ADMIN_ID:
+        keyboard.append([InlineKeyboardButton("👑 Админ-панель", callback_data="admin_back")])
+    return InlineKeyboardMarkup(keyboard)
 
 def profile_keyboard():
     return InlineKeyboardMarkup([
@@ -848,7 +845,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user and not user[4]:
         await update.effective_message.reply_text(
             f"Привет, {first_name}! Твой профиль уже сохранён. Выбирай действие в меню.",
-            reply_markup=main_menu_keyboard(),
+            reply_markup=main_menu_keyboard(user_id),
         )
         return
     if not user:
@@ -935,6 +932,7 @@ async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("🎟 Управление промокодами", callback_data="admin_promos")],
         [InlineKeyboardButton("➕ Начислить баланс пользователю", callback_data="admin_credit")],
         [InlineKeyboardButton("📊 Статистика", callback_data="admin_stats")],
+        [InlineKeyboardButton("⬅️ Главное меню", callback_data="menu_home")],
     ])
     await update.effective_message.reply_text(
         "👑 Панель администратора\n\n"
@@ -1506,14 +1504,14 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 f"⭐ Подписка успешно оформлена!\n"
                 f"Тариф: {package['title']}\n"
                 f"Приятного пользования!",
-                reply_markup=main_menu_keyboard(),
+                reply_markup=main_menu_keyboard(user_id),
             )
         else:
             await update.effective_message.reply_text(
                 f"⭐ Оплата прошла успешно!\n"
                 f"На баланс начислено {package['amount']} дополнительных решений.\n"
                 f"Текущий дополнительный баланс: {get_balance(user_id)}.",
-                reply_markup=main_menu_keyboard(),
+                reply_markup=main_menu_keyboard(user_id),
             )
     else:
         await update.effective_message.reply_text("Этот платёж уже был обработан. Повторного начисления не произошло.")
@@ -1551,7 +1549,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     first_name = query.from_user.first_name or "друг"
 
     if data == "menu_home":
-        await query.message.reply_text("Главное меню:", reply_markup=main_menu_keyboard())
+        await query.message.reply_text("Главное меню:", reply_markup=main_menu_keyboard(user_id))
         return
     if data == "menu_profile":
         await show_profile(query.message, user_id, first_name)
@@ -1811,7 +1809,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "7. Если уровень 'слабый': допусти 1-2 мелкие вычислительные ошибки.\n"
             "8. Если уровень 'средний': реши почти правильно, но можешь сделать вид, что 'запутался' в арифметике.\n"
             "9. Если уровень 'сильный': реши идеально, но простым языком.\n"
-            "10. ЕСЛИ ЗАДАНИЕ ПО РУССКОМУ ЯЗЫКУ ИЛИ ЛИТЕРАТУРЕ: Внимательно прочитай условия (например, '25 предложений таких-то'). Напиши ровно столько. Если нужно подчеркнуть слова, СДЕЛАЙ ЭТО В ТЕКСТЕ, используя подчеркивания или пояснения в скобках."
+            "10. ЕСЛИ ЗАДАНИЕ ПО РУССКОМУ ЯЗЫКУ ИЛИ ЛИТЕРАТУРЕ: Внимательно прочитай условия (например, '25 предложений таких-то'). Напиши РОВНО столько предложений, сколько просят. Если нужно подчеркнуть слова, СДЕЛАЙ ЭТО В ТЕКСТЕ, используя подчеркивания или пояснения в скобках."
         )
         
         user_works = get_user_works(user_id)
