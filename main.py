@@ -7,10 +7,10 @@ import asyncio
 import difflib
 import re
 import io
-import textwrap
 import urllib.request
+import random
 from contextlib import contextmanager
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone, time
 from typing import Optional
 
 from flask import Flask
@@ -23,6 +23,7 @@ from telegram.ext import (
     Application, CommandHandler, MessageHandler, CallbackQueryHandler,
     PreCheckoutQueryHandler, ContextTypes, filters
 )
+from telegram.error import Forbidden
 from PIL import Image, ImageDraw, ImageFont
 
 # -------------------- CONFIG --------------------
@@ -32,6 +33,9 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger("gdz_bot")
+
+# Московское время для лимитов и рассылок
+MSK = timezone(timedelta(hours=3))
 
 def clean_env(value: Optional[str]) -> str:
     if not value:
@@ -121,7 +125,7 @@ def parse_duration(text: str) -> Optional[str]:
         delta = timedelta(minutes=amount)
     else:
         return "error"
-    return (datetime.now() + delta).isoformat()
+    return (datetime.now(MSK) + delta).isoformat()
 
 # -------------------- FONT MANAGEMENT --------------------
 
@@ -129,7 +133,6 @@ _FONT_LOCK = threading.Lock()
 _FONT_CACHE: dict = {}
 _FONT_NAME = "Roboto-Full-Regular.ttf"
 
-# Полный Roboto с поддержкой кириллицы из официального репозитория Google
 _FONT_MIRRORS = [
     "https://github.com/googlefonts/roboto-2/raw/main/src/hinted/Roboto-Regular.ttf",
     "https://raw.githubusercontent.com/googlefonts/roboto-2/main/src/hinted/Roboto-Regular.ttf",
@@ -148,7 +151,6 @@ def _is_valid_font(path: str) -> bool:
     try:
         if os.path.getsize(path) < 50_000:
             return False
-        # Проверяем, что шрифт реально грузится и поддерживает кириллицу
         font = ImageFont.truetype(path, 20)
         font.getbbox("Я") 
         return True
@@ -240,128 +242,151 @@ def preload_font_async():
 
 # -------------------- НЕЙРО-ХУДОЖНИК (ГЕНЕРАЦИЯ ЛИСТА) --------------------
 
-def create_notebook_image(text, is_math=True):
+def tokenize_text_for_draw(text):
+    tokens = []
+    current = ""
+    in_bracket = False
+    for char in text:
+        if char == '[':
+            if current: tokens.append(current)
+            current = "["
+            in_bracket = True
+        elif char == ']':
+            current += "]"
+            tokens.append(current)
+            current = ""
+            in_bracket = False
+        elif char == ' ' and not in_bracket:
+            if current: tokens.append(current)
+            tokens.append(" ")
+            current = ""
+        else:
+            current += char
+    if current: tokens.append(current)
+    return tokens
+
+def create_notebook_images(text, is_math=True) -> list[io.BytesIO]:
     width, height = 1000, 1400
-    img = Image.new('RGB', (width, height), color=(255, 255, 255))
-    draw = ImageDraw.Draw(img)
-
-    if is_math:
-        for x in range(0, width, 25):
-            draw.line([(x, 0), (x, height)], fill=(200, 200, 255), width=1)
-        for y in range(0, height, 25):
-            draw.line([(0, y), (width, y)], fill=(200, 200, 255), width=1)
-    else:
-        for y in range(50, height, 40):
-            draw.line([(0, y), (width, y)], fill=(200, 220, 200), width=1)
-        draw.line([(80, 0), (80, height)], fill=(255, 150, 150), width=2)
-
+    margin_x = 80 if not is_math else 60
+    margin_y = 60
+    line_height = 75 if is_math else 65 
+    
     font_main = get_font(42)
     font_math = get_font(36)
 
-    margin_x = 100 if not is_math else 60
-    margin_y = 50
-    line_height = 55  # Увеличен для крупного шрифта и компактности
+    text = text.replace("^2", "²").replace("^3", "³")
 
-    lines = []
+    pages = []
+    img = Image.new('RGB', (width, height), color=(255, 255, 255))
+    draw = ImageDraw.Draw(img)
+
+    def draw_bg(draw_obj):
+        if is_math:
+            for x in range(0, width, 25):
+                draw_obj.line([(x, 0), (x, height)], fill=(200, 200, 255), width=1)
+            for y in range(0, height, 25):
+                draw_obj.line([(0, y), (width, y)], fill=(200, 200, 255), width=1)
+        else:
+            for y in range(50, height, 40):
+                draw_obj.line([(0, y), (width, y)], fill=(200, 220, 200), width=1)
+            draw_obj.line([(80, 0), (80, height)], fill=(255, 150, 150), width=2)
+
+    draw_bg(draw)
+    y = margin_y
+
+    def finish_page():
+        watermark_font = get_font(24)
+        draw.text((width - 280, height - 40), "@vyruchalka_gdz_bot", font=watermark_font, fill=(180, 180, 180))
+        bio = io.BytesIO()
+        bio.name = 'notebook.png'
+        img.save(bio, 'PNG')
+        bio.seek(0)
+        pages.append(bio)
+
     for paragraph in text.split('\n'):
         if not paragraph.strip():
-            # Убираем множественные пустые строки для компактности
-            if lines and lines[-1] != "":
-                lines.append("")
+            y += line_height // 2
             continue
-        # Уменьшили количество символов в строке, так как шрифт стал больше
-        chars_per_line = 35 if is_math else 50
-        wrapped = textwrap.wrap(paragraph, width=chars_per_line)
-        lines.extend(wrapped)
 
-    y = margin_y
-    for line in lines:
-        if y > height - 100:
-            break
-
-        x = margin_x
-        # Регулярка для дробей [a/b] и подчеркиваний _слово_
-        tokens = re.split(r'(\[[^\[\]]+/[^\[\]]+\]|_[^_]+_|\s+)', line)
-
+        tokens = tokenize_text_for_draw(paragraph)
+        current_x = margin_x
+        
         for token in tokens:
-            if not token:
+            if not token: continue
+
+            if token == " ":
+                current_x += 15
                 continue
 
-            # Отрисовка дробей
             if token.startswith('[') and token.endswith(']') and '/' in token:
                 frac = token[1:-1]
                 num, den = frac.split('/', 1)
-
+                
                 bbox_num = draw.textbbox((0, 0), num, font=font_main)
                 w_num = bbox_num[2] - bbox_num[0]
                 bbox_den = draw.textbbox((0, 0), den, font=font_main)
                 w_den = bbox_den[2] - bbox_den[0]
 
-                token_width = max(w_num, w_den) + 30
-
-                if x + token_width > width - 50:
+                token_width = max(w_num, w_den) + 20
+                
+                if current_x + token_width > width - 50:
                     y += line_height
-                    x = margin_x
-
-                draw.text((x + (token_width - w_num)/2, y - 20), num, font=font_main, fill=(0, 0, 100))
-                draw.line([(x + 5, y + 20), (x + token_width - 5, y + 20)], fill=(0, 0, 100), width=3)
-                draw.text((x + (token_width - w_den)/2, y + 25), den, font=font_main, fill=(0, 0, 100))
-
-                x += token_width + 10
+                    current_x = margin_x
                 
-            # Отрисовка подчеркнутых слов _слово_
-            elif token.startswith('_') and token.endswith('_') and len(token) > 1:
-                word = token[1:-1]
-                current_x = x
-                start_x = x
-                for char in word:
-                    if char in "△∠∥°²³":
-                        font = font_math
-                    else:
-                        font = font_main
-                    bbox = draw.textbbox((0, 0), char, font=font)
-                    w = bbox[2] - bbox[0]
-                    
-                    if current_x + w > width - 50:
-                        y += line_height
-                        current_x = margin_x
-                        start_x = current_x
-                        
-                    draw.text((current_x, y), char, font=font, fill=(0, 0, 100))
-                    current_x += w
+                if y > height - 100:
+                    finish_page()
+                    img = Image.new('RGB', (width, height), color=(255, 255, 255))
+                    draw = ImageDraw.Draw(img)
+                    draw_bg(draw)
+                    y = margin_y
+                    current_x = margin_x
+
+                draw.text((current_x + (token_width - w_num)/2, y - 25), num, font=font_main, fill=(0, 0, 100))
+                draw.line([(current_x + 5, y + 15), (current_x + token_width - 5, y + 15)], fill=(0, 0, 100), width=3)
+                draw.text((current_x + (token_width - w_den)/2, y + 20), den, font=font_main, fill=(0, 0, 100))
                 
-                # Рисуем линию под словом
+                current_x += token_width + 15
+                continue
+
+            word_str = token
+            is_underline = False
+            if token.startswith('_') and token.endswith('_') and len(token) > 1:
+                word_str = token[1:-1]
+                is_underline = True
+
+            start_x = current_x
+            
+            for char in word_str:
+                font = font_math if char in "△∠∥°²³" else font_main
+                bbox = draw.textbbox((0, 0), char, font=font)
+                w = bbox[2] - bbox[0]
+
+                if current_x + w > width - 50:
+                    y += line_height
+                    current_x = margin_x
+                    start_x = current_x
+                
+                if y > height - 100:
+                    finish_page()
+                    img = Image.new('RGB', (width, height), color=(255, 255, 255))
+                    draw = ImageDraw.Draw(img)
+                    draw_bg(draw)
+                    y = margin_y
+                    current_x = margin_x
+                    start_x = current_x
+
+                draw.text((current_x, y), char, font=font, fill=(0, 0, 100))
+                current_x += w
+            
+            if is_underline and current_x > start_x:
                 draw.line([(start_x, y + 40), (current_x, y + 40)], fill=(0, 0, 100), width=2)
-                x = current_x
-                
-            else:
-                current_x = x
-                for char in token:
-                    if char in "△∠∥°²³":
-                        font = font_math
-                    else:
-                        font = font_main
-                    bbox = draw.textbbox((0, 0), char, font=font)
-                    w = bbox[2] - bbox[0]
 
-                    if current_x + w > width - 50:
-                        y += line_height
-                        current_x = margin_x
-
-                    draw.text((current_x, y), char, font=font, fill=(0, 0, 100))
-                    current_x += w
-                x = current_x
+            current_x += 5
 
         y += line_height
 
-    watermark_font = get_font(24)
-    draw.text((width - 280, height - 40), "@vyruchalka_gdz_bot", font=watermark_font, fill=(180, 180, 180))
-
-    bio = io.BytesIO()
-    bio.name = 'notebook.png'
-    img.save(bio, 'PNG')
-    bio.seek(0)
-    return bio
+    finish_page()
+    return pages
 
 # -------------------- OPTIONAL HEALTH-CHECK WEB SERVER --------------------
 
@@ -581,7 +606,7 @@ def finish_registration(user_id: int):
         )
 
 def get_daily_used(user_id: int) -> int:
-    today = date.today().isoformat()
+    today = datetime.now(MSK).date().isoformat()
     with db_connect() as conn:
         row = conn.execute(
             "SELECT request_count FROM daily_usage WHERE user_id=? AND usage_date=?",
@@ -627,7 +652,7 @@ def add_balance(user_id: int, amount: int, reason: str, reference: Optional[str]
         return True
 
 def consume_request(user_id: int, cost: int = 1, require_paid: bool = False):
-    today = date.today().isoformat()
+    today = datetime.now(MSK).date().isoformat()
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
@@ -640,7 +665,7 @@ def consume_request(user_id: int, cost: int = 1, require_paid: bool = False):
         sub_expires_at = row[1]
         sub_type = row[2]
 
-        if sub_expires_at and datetime.now() < datetime.fromisoformat(sub_expires_at):
+        if sub_expires_at and datetime.now(MSK) < datetime.fromisoformat(sub_expires_at):
             if sub_type == "sub_1m_15":
                 row_daily = conn.execute(
                     "SELECT request_count FROM daily_usage WHERE user_id=? AND usage_date=?",
@@ -701,7 +726,7 @@ def redeem_promo(user_id: int, code: str):
         if promo[2]:
             try:
                 exp_date = datetime.fromisoformat(promo[2])
-                if datetime.now() > exp_date:
+                if datetime.now(MSK) > exp_date:
                     return False, "Срок действия этого промокода истек."
             except ValueError:
                 pass
@@ -745,6 +770,67 @@ def get_package(package_id: str):
             (package_id,),
         ).fetchone()
     return {"title": row[0], "amount": int(row[1]), "stars": int(row[2])} if row else None
+
+def get_package_any(package_id: str):
+    with db_connect() as conn:
+        row = conn.execute(
+            "SELECT title, amount, stars FROM shop_packages WHERE package_id=?",
+            (package_id,),
+        ).fetchone()
+    return {"title": row[0], "amount": int(row[1]), "stars": int(row[2])} if row else None
+
+def get_all_user_ids():
+    with db_connect() as conn:
+        return [row[0] for row in conn.execute("SELECT user_id FROM users").fetchall()]
+
+def get_admin_stats_text():
+    with db_connect() as conn:
+        users_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        today = datetime.now(MSK).date().isoformat()
+        active_today = conn.execute("SELECT COUNT(DISTINCT user_id) FROM daily_usage WHERE usage_date=?", (today,)).fetchone()[0]
+        payments_count = conn.execute("SELECT COUNT(*) FROM star_payments").fetchone()[0]
+        stars_total = conn.execute("SELECT COALESCE(SUM(stars),0) FROM star_payments").fetchone()[0]
+        requests_sold = conn.execute("SELECT COALESCE(SUM(requests),0) FROM star_payments").fetchone()[0]
+        subs_count = conn.execute("SELECT COUNT(*) FROM users WHERE sub_expires_at > ?", (datetime.now(MSK).isoformat(),)).fetchone()[0]
+        
+    return (
+        f"Текущая статистика бота:\n"
+        f"- Всего пользователей: {users_count}\n"
+        f"- Активных сегодня: {active_today}\n"
+        f"- Активных подписок: {subs_count}\n"
+        f"- Всего покупок: {payments_count}\n"
+        f"- Получено Stars: {stars_total} ⭐\n"
+        f"- Продано PRO-решений: {requests_sold}\n"
+        f"Сегодняшняя дата (МСК): {datetime.now(MSK).strftime('%d.%m.%Y %H:%M')}"
+    )
+
+async def do_broadcast(context: ContextTypes.DEFAULT_TYPE, text: str):
+    user_ids = get_all_user_ids()
+    success = 0
+    blocked = 0
+    
+    for uid in user_ids:
+        try:
+            await context.bot.send_message(chat_id=uid, text=text, parse_mode="HTML")
+            success += 1
+        except Forbidden:
+            blocked += 1
+        except Exception as e:
+            logger.warning(f"Ошибка рассылки для {uid}: {e}")
+        await asyncio.sleep(0.05)
+        
+    return success, blocked
+
+async def daily_morning_broadcast(context: ContextTypes.DEFAULT_TYPE):
+    messages = [
+        "☀️ <b>Доброе утро!</b>\n\nНе забудь, сегодня может быть контрольная или самостоятельная. На всякий случай лучше приобрети пакет решений, чтобы бот всегда был под рукой! 🛒 /shop",
+        "📚 <b>Утро доброе!</b>\n\nГотов к новому учебному дню? Если накопилась домашка, просто скинь фото боту, и он всё решит за пару секунд. 🚀",
+        "⚡️ <b>Всем привет!</b>\n\nНапоминаю: у тебя есть бесплатные решения на сегодня. Если они закончатся — загляни в магазин, там есть выгодные пакеты! ⭐ /shop",
+        "🎓 <b>Продуктивного дня!</b>\n\nЕсли учитель задал что-то сложное — не переживай. Отправь задание мне, и я оформлю его как твоя личная работа. 😉"
+    ]
+    msg = random.choice(messages)
+    success, blocked = await do_broadcast(context, msg)
+    logger.info(f"Утренняя рассылка завершена. Успешно: {success}, Заблокировали: {blocked}")
 
 # -------------------- GEMINI --------------------
 
@@ -790,9 +876,9 @@ def friendly_ai_error(error: Exception) -> str:
 
 _SENTENCE_COUNT_PATTERNS = [
     r'(\d+)\s+(?:сложных\s+|простых\s+|распространённых\s+|распространенных\s+|полных\s+|кратких\s+)?предложени[йяе]',
-    r'состав[ьи]\s+(\d+)\s+предложени',
-    r'напиши\s+(\d+)\s+предложени',
-    r'придума[йть]\s+(\d+)\s+предложени',
+    r'состав[ьите]{1,3}\s+(\d+)\s+предложени',
+    r'напиши[те]{0,2}\s+(\d+)\s+предложени',
+    r'придума[йть]{0,2}\s+(\d+)\s+предложени',
 ]
 
 def extract_expected_sentence_count(task_text: str) -> Optional[int]:
@@ -873,7 +959,7 @@ def balance_text(user_id: int):
     sub_type = user[6]
 
     sub_info = "Нет активной подписки"
-    if sub_exp and datetime.now() < datetime.fromisoformat(sub_exp):
+    if sub_exp and datetime.now(MSK) < datetime.fromisoformat(sub_exp):
         name = DEFAULT_PACKAGES.get(sub_type, {}).get("title", "Подписка")
         sub_info = f"Активна: {name}\nДействует до: {datetime.fromisoformat(sub_exp).strftime('%d.%m.%Y %H:%M')}"
 
@@ -888,7 +974,7 @@ def balance_text(user_id: int):
         "💡 Тарифы:\n"
         "• Слабый/Средний ученик = 1 шт.\n"
         "• Сильный ученик (PRO) = 2 шт.\n"
-        "• Листочек с решением = БЕСПЛАТНО\n\n"
+        "• Листочек с решением = 2 шт. (за одно фото)\n\n"
         "Дополнительные решения не сгорают по окончании дня."
     )
 
@@ -900,7 +986,7 @@ async def show_profile(message, user_id: int, first_name: str):
     region, school, class_name, bonus, _, sub_exp, sub_type = user
 
     sub_info = "Нет"
-    if sub_exp and datetime.now() < datetime.fromisoformat(sub_exp):
+    if sub_exp and datetime.now(MSK) < datetime.fromisoformat(sub_exp):
         sub_info = DEFAULT_PACKAGES.get(sub_type, {}).get("title", "Подписка")
 
     await message.reply_text(
@@ -1079,6 +1165,8 @@ async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("🛍 Товары и цены магазина", callback_data="admin_packages")],
         [InlineKeyboardButton("🎟 Управление промокодами", callback_data="admin_promos")],
         [InlineKeyboardButton("➕ Начислить баланс пользователю", callback_data="admin_credit")],
+        [InlineKeyboardButton("📢 Сделать рассылку", callback_data="admin_broadcast_start")],
+        [InlineKeyboardButton("🤖 ИИ-Аналитик (Спросить бота)", callback_data="admin_ai_chat")],
         [InlineKeyboardButton("📊 Статистика", callback_data="admin_stats")],
         [InlineKeyboardButton("⬅️ Главное меню", callback_data="menu_home")],
     ])
@@ -1221,6 +1309,35 @@ async def handle_text_task(update: Update, context: ContextTypes.DEFAULT_TYPE):
     first_name = update.effective_user.first_name or "друг"
     text = (update.effective_message.text or "").strip()
     if not text:
+        return
+
+    # --- АДМИН РАССЫЛКА ---
+    if context.user_data.get("admin_broadcast_step") == "text" and is_admin(user_id):
+        context.user_data.pop("admin_broadcast_step", None)
+        status_msg = await update.effective_message.reply_text("⏳ Начинаю рассылку...")
+        success, blocked = await do_broadcast(context, text)
+        await status_msg.edit_text(f"✅ Рассылка завершена!\nДоставлено: {success}\nЗаблокировали бота: {blocked}")
+        return
+
+    # --- АДМИН ИИ-АНАЛИТИК ---
+    if context.user_data.get("admin_ai_mode") and is_admin(user_id):
+        status_msg = await update.effective_message.reply_text("🤔 Анализирую данные...")
+        stats = get_admin_stats_text()
+        
+        system_instruction = (
+            "Ты — ИИ-аналитик Telegram-бота. Отвечай кратко, по делу, как профессиональный разработчик. "
+            "Используй предоставленную статистику для ответа на вопрос админа. "
+            "Если данных не хватает, скажи об этом. Не выдумывай цифры."
+        )
+        
+        try:
+            answer = await generate_content(
+                f"{stats}\n\nВопрос администратора: {text}",
+                system_instruction
+            )
+            await status_msg.edit_text(f"🤖 <b>Ответ ИИ:</b>\n\n{answer}", parse_mode="HTML")
+        except Exception as e:
+            await status_msg.edit_text(f"Ошибка ИИ: {friendly_ai_error(e)}")
         return
 
     # --- СОЗДАНИЕ ПРОМОКОДА (АДМИН) ---
@@ -1526,11 +1643,13 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "ЗАПРЕЩЕНО использовать LaTeX (никаких \\triangle, \\frac, \\angle, \\circ, $). "
             "Используй символы: △ для треугольника, ∠ для угла, ∥ для параллельности, ° для градусов. "
             "Дроби пиши строго в формате [12/6]. "
-            "Если есть таблица, оформи её текстом. Выведи только распознанный текст, не решай задание."
+            "Если на фото тест с вариантами ответов (1, 2, 3, 4 или А, Б, В, Г, Д), обязательно распознай и включи ВСЕ варианты ответов в текст. "
+            "Если есть таблица, оформи её текстом. Выведи только распознанный текст, не решай задание. "
+            "Если на фото несколько заданий, распознай их ВСЕ по порядку."
         )
         recognized_text = await generate_content([
             prompt,
-            types.Part.from_bytes(data=file_bytes, mime_type="image/jpeg"),
+            types.Part.from_bytes(data=file_bytes, mime_type=telegram_file.mime_type or "image/jpeg"),
         ])
         context.user_data["current_task"] = recognized_text
         keyboard = InlineKeyboardMarkup([
@@ -1588,7 +1707,7 @@ async def precheckout_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         await query.answer(ok=False, error_message="Неизвестный тип платежа.")
         return
 
-    package = get_package(package_id)
+    package = get_package_any(package_id)
     if not package or query.currency != "XTR" or query.total_amount != package["stars"]:
         await query.answer(ok=False, error_message="Не удалось проверить заказ. Открой магазин и попробуй снова.")
         return
@@ -1606,7 +1725,7 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
     else:
         return
 
-    package = get_package(package_id)
+    package = get_package_any(package_id)
 
     if not package or payment.currency != "XTR" or payment.total_amount != package["stars"]:
         logger.error("Unexpected successful payment payload/amount from user %s", user_id)
@@ -1632,7 +1751,7 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 if package_id == "sub_3m_unl": days = 90
                 elif package_id == "sub_6m_unl": days = 180
 
-                expires_at = (datetime.now() + timedelta(days=days)).isoformat()
+                expires_at = (datetime.now(MSK) + timedelta(days=days)).isoformat()
                 conn.execute(
                     "UPDATE users SET sub_expires_at=?, sub_type=? WHERE user_id=?",
                     (expires_at, package_id, user_id)
@@ -1729,37 +1848,37 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data == "menu_about":
         about_text = (
-            "🎓 **О проекте GDZ-Помощник**\n\n"
+            "🎓 <b>О проекте GDZ-Помощник</b>\n\n"
             "Мы создали этого бота, чтобы школьники тратили меньше времени на рутину и больше — на отдых. "
             "Бот решает задания по фото и тексту, подстраивается под твой стиль оформления и помогает понять тему.\n\n"
-            "❓ **Частые вопросы (FAQ):**\n\n"
-            "**1. Учитель узнает, что я списал?**\n"
+            "❓ <b>Частые вопросы (FAQ):</b>\n\n"
+            "<b>1. Учитель узнает, что я списал?</b>\n"
             "Нет. Бот использует твои загруженные работы (раздел «Мои работы») и режимы «Слабый/Средний/Сильный», чтобы ответ выглядел как твоя личная работа.\n\n"
-            "**2. Почему есть платные решения?**\n"
+            "<b>2. Почему есть платные решения?</b>\n"
             "Бесплатных решений (2 в день) хватает для ознакомления. Пакеты помогают оплачивать работу серверов и нейросетей, чтобы бот работал 24/7 без сбоев.\n\n"
-            "**3. Как добавить свой стиль оформления?**\n"
+            "<b>3. Как добавить свой стиль оформления?</b>\n"
             "Зайди в Профиль → Мои работы. Загрузи до 3 фото своих старых контрольных по предмету. Бот будет писать решения точно так же, как ты в тетради.\n\n"
-            "**4. Как получить решение на листочке?**\n"
-            "После получения текстового ответа нажми кнопку «🖼 На листок: Клетка» (для математики) или «Линейка» (для русского/литературы). Это БЕСПЛАТНО!\n\n"
-            "**5. Что делать, если бот ошибся?**\n"
+            "<b>4. Как получить решение на листочке?</b>\n"
+            "После получения текстового ответа нажми кнопку «🖼 На листок: Клетка» (для математики) или «Линейка» (для русского/литературы). Стоимость — 2 лимита за одно фото.\n\n"
+            "<b>5. Что делать, если бот ошибся?</b>\n"
             "Нажми кнопку «🤔 Почему такой ответ?». Бот покажет, где ошибся (если имитировал слабого ученика), и объяснит правильное решение.\n\n"
-            "**6. Как открыть Высокий (Сильный) уровень?**\n"
-            "Сильный уровень (идеальное решение как у отличника) стоит 2 решения и доступен **только** тем, у кого есть купленные решения на балансе. На бесплатном тарифе он заблокирован.\n\n"
-            "**7. Если я удалю бота, мои данные пропадут?**\n"
+            "<b>6. Как открыть Высокий (Сильный) уровень?</b>\n"
+            "Сильный уровень (идеальное решение как у отличника) стоит 2 решения и доступен <b>только</b> тем, у кого есть купленные решения на балансе. На бесплатном тарифе он заблокирован.\n\n"
+            "<b>7. Если я удалю бота, мои данные пропадут?</b>\n"
             "Нет. Твой профиль, класс и загруженные работы сохраняются в нашей базе навсегда. При повторном входе бот сразу узнает тебя.\n\n"
-            "**8. Как купить решения?**\n"
+            "<b>8. Как купить решения?</b>\n"
             "Нажми «🛒 Магазин» в главном меню. Оплата проходит безопасно через Telegram Stars."
         )
-        await query.message.reply_text(about_text, parse_mode='Markdown')
+        await query.message.reply_text(about_text, parse_mode='HTML')
         return
 
     if data == "menu_help_support":
         context.user_data["awaiting_support"] = True
         await query.message.reply_text(
-            "🆘 **Хелпер (Поддержка)**\n\n"
+            "🆘 <b>Хелпер (Поддержка)</b>\n\n"
             "Опиши свою проблему или вопрос одним сообщением. Я передам его создателю бота, и он ответит тебе в Telegram.\n"
             "Для отмены напиши /cancel.",
-            parse_mode='Markdown'
+            parse_mode='HTML'
         )
         return
 
@@ -1877,6 +1996,20 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.reply_text("Введи Telegram ID пользователя, которому нужно начислить решения.\nПользователь должен хотя бы один раз запустить бота. Для отмены — /cancel.")
         return
 
+    if data == "admin_broadcast_start":
+        if not is_admin(user_id):
+            return
+        context.user_data["admin_broadcast_step"] = "text"
+        await query.message.reply_text("📢 Введи текст рассылки для всех пользователей. Можно использовать HTML (например, <b>жирный</b>).\nДля отмены — /cancel.")
+        return
+
+    if data == "admin_ai_chat":
+        if not is_admin(user_id):
+            return
+        context.user_data["admin_ai_mode"] = True
+        await query.message.reply_text("🤖 Режим ИИ-Аналитика включён.\nЗадай мне любой вопрос по боту (например: 'Сколько заработали за неделю?', 'Сколько у нас подписчиков?').\nДля выхода — /cancel.")
+        return
+
     if data == "admin_stats":
         if not is_admin(user_id):
             await query.message.reply_text("⛔ Нет доступа.")
@@ -1950,15 +2083,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "чтобы одноклассники и учитель не догадались, что его писал ИИ.\n"
             f"УРОВЕНЬ ТВОИХ ЗНАНИЙ: {level_name} ученик.\n"
             f"{class_info}\n"
+            "ВНИМАНИЕ: На фото может быть НЕСКОЛЬКО заданий (например, 3-5). Ты ОБЯЗАН решить ВСЕ задания с фото по порядку. "
+            "Каждое задание начинай с его номера, как в оригинале (например, '1.', '2.', '3.'). Если задание большое — разбей на пункты 'а)', 'б)'.\n\n"
+            "10. РАЗНООБРАЗИЕ ПРЕДМЕТОВ: Ты обязан решать задания по ЛЮБЫМ предметам (русский язык, история, биология, география, английский и т.д.), а не только по математике. Адаптируй формат под предмет.\n"
+            "11. ТЕСТЫ С ВАРИАНТАМИ ОТВЕТОВ: Если задание представлено в виде теста (варианты 1, 2, 3, 4 или А, Б, В, Г, Д), ты должен проанализировать варианты и четко написать правильный ответ. Например: 'Ответ: 2' или 'Ответ: Б'. Не нужно расписывать длинное решение, если это простой тест, достаточно краткого обоснования и четкого ответа. Если в тесте латинские буквы (A, B, C, D) — используй их.\n\n"
             "ПРАВИЛА ОФОРМЛЕНИЯ (ОЧЕНЬ ВАЖНО!):\n"
             "1. ЗАПРЕЩЕНО использовать LaTeX, Markdown и спецсимволы с обратным слэшем "
             "(типа \\triangle, \\frac, \\angle, \\circ, $).\n"
-            "2. Используй обычные Unicode-символы: △ (треугольник, например △ABC), "
-            "∠ (угол, например ∠B = 70°), ∥ (параллельно), ° (градусы), ², ³.\n"
-            "3. В САМОМ НАЧАЛЕ решения добавь приписку, если в задании есть дроби: "
-            "'(Слэш / означает дробную черту)'.\n"
-            "4. Дроби записывай строго в квадратных скобках: [12/6] или [x/2]. "
-            "Бот сам нарисует их красивой дробной чертой на листочке.\n"
+            "2. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО использовать символ '^'. Вместо x^2 пиши x², вместо x^3 пиши x³. "
+            "Вместо a^2 - b^2 пиши a² - b². Это критично для рисования!\n"
+            "3. Используй обычные Unicode-символы: △ (треугольник), ∠ (угол, например ∠B = 70°), ∥ (параллельно), ° (градусы), ², ³.\n"
+            "4. Дроби записывай строго в квадратных скобках, например: [12/6] или [a²-b²/5a²]. "
+            "Бот сам нарисует их красивой дробной чертой на листочке. НЕ используй / вне квадратных скобок для дробей (пиши обычным текстом только если это просто слэш).\n"
             "5. Пиши КРАТКО И СУХО. Только 'Дано', 'Решение' и 'Ответ'. "
             "НИКАКИХ фраз 'надеюсь правильно', 'ой, погоди', 'вроде бы'.\n"
             "6. В геометрии ОБЯЗАТЕЛЬНО проверяй соответствие вершин при подобии.\n"
@@ -2041,7 +2177,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ])
             await send_solution_after_edit(query, answer, keyboard)
         except Exception as error:
-            await query.message.edit_text(friendly_ai_error(error))
+            refund_amount = 2 if data == "style_strong" else 1
+            add_balance(user_id, refund_amount, f"Возврат за ошибку генерации")
+            await query.message.edit_text(friendly_ai_error(error) + "\n\n✅ Лимиты за это действие возвращены на баланс.")
         return
 
     if data == "explain":
@@ -2078,8 +2216,19 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.reply_text("Сначала получи текстовое решение.")
             return
 
-        # Лимиты больше НЕ списываются за генерацию картинки!
-        await query.message.reply_text("Рисую на листочке... 🖌")
+        # СПИСЫВАЕМ 2 ЛИМИТА ЗА ГЕНЕРАЦИЮ ЛИСТОЧКА
+        allowed, reason = consume_request(user_id, cost=2, require_paid=False)
+        if not allowed:
+            await query.message.reply_text(
+                f"🔒 Для генерации листочка нужно 2 лимита. {reason}",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("⭐ Баланс и лимиты", callback_data="menu_balance")],
+                    [InlineKeyboardButton("🛒 Купить решения", callback_data="shop_open")],
+                ])
+            )
+            return
+
+        await query.message.reply_text("Рисую на листочке... 🖌 (Списано 2 лимита)")
 
         is_math = (data == "draw_grid")
 
@@ -2101,12 +2250,14 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         try:
             loop = asyncio.get_event_loop()
-            img_io = await loop.run_in_executor(None, create_notebook_image, text_to_draw, is_math)
+            images_io = await loop.run_in_executor(None, create_notebook_images, text_to_draw, is_math)
 
-            await query.message.reply_photo(
-                photo=InputFile(img_io, filename="notebook.png"),
-                caption="Держи! Перепиши в тетрадь."
-            )
+            for i, img_io in enumerate(images_io):
+                caption = "Держи! Перепиши в тетрадь." if i == 0 else f"Продолжение (лист {i+1})"
+                await query.message.reply_photo(
+                    photo=InputFile(img_io, filename=f"notebook_{i+1}.png"),
+                    caption=caption
+                )
         except Exception as e:
             logger.error(f"Ошибка генерации картинки: {e}")
             await query.message.reply_text("Не удалось нарисовать листочек. Попробуй ещё раз.")
@@ -2164,6 +2315,7 @@ def main():
     threading.Thread(target=run_web, daemon=True).start()
 
     application = Application.builder().token(TELEGRAM_TOKEN).build()
+    
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("profile", profile_command))
@@ -2183,6 +2335,17 @@ def main():
     application.add_handler(MessageHandler(filters.PHOTO, handle_photo))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text_task))
     application.add_error_handler(error_handler)
+
+    # НАСТРОЙКА АВТОРАССЫЛКИ (Пн-Пт, 07:00 МСК)
+    if application.job_queue:
+        application.job_queue.run_daily(
+            daily_morning_broadcast,
+            time=time(hour=7, minute=0, tzinfo=MSK),
+            days=(0, 1, 2, 3, 4)
+        )
+        logger.info("Планировщик утренних рассылок запущен (07:00 МСК, будни).")
+    else:
+        logger.error("JobQueue не запущен! Проверь requirements.txt (python-telegram-bot[job-queue])")
 
     logger.info("GDZ bot starting. Gemini models: %r; DB: %s", GEMINI_MODEL, DB_PATH)
     application.run_polling()
