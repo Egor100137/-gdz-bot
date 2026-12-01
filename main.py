@@ -12,6 +12,7 @@ import urllib.request
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from typing import Optional
+
 from flask import Flask
 from google import genai
 from google.genai import types
@@ -25,6 +26,7 @@ from telegram.ext import (
 from PIL import Image, ImageDraw, ImageFont
 
 # -------------------- CONFIG --------------------
+
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
@@ -41,6 +43,7 @@ GEMINI_API_KEY = clean_env(os.getenv("GEMINI_API_KEY"))
 ADMIN_ID_RAW = clean_env(os.getenv("ADMIN_ID"))
 GEMINI_MODEL = clean_env(os.getenv("GEMINI_MODEL")) or "gemini-2.0-flash"
 DB_PATH = os.getenv("DB_PATH", "users.db").strip() or "users.db"
+
 FREE_DAILY_LIMIT = 2
 
 try:
@@ -61,22 +64,22 @@ DEFAULT_PACKAGES = {
 }
 
 RUSSIAN_CITIES = list(set([
-    "Москва", "Санкт-Петербург", "Новосибирск", "Екатеринбург", "Казань",
-    "Нижний Новгород", "Челябинск", "Самара", "Омск", "Ростов-на-Дону",
-    "Уфа", "Красноярск", "Воронеж", "Пермь", "Волгоград", "Краснодар",
-    "Саратов", "Тюмень", "Тольятти", "Ижевск", "Барнаул", "Ульяновск",
-    "Иркутск", "Хабаровск", "Ярославль", "Владивосток", "Махачкала",
-    "Томск", "Оренбург", "Кемерово", "Новокузнецк", "Рязань", "Астрахань",
-    "Пенза", "Липецк", "Киров", "Чебоксары", "Тула", "Калининград",
-    "Балашиха", "Курск", "Севастополь", "Сочи", "Ставрополь", "Улан-Удэ",
-    "Тверь", "Магнитогорск", "Иваново", "Брянск", "Белгород", "Сургут",
-    "Владимир", "Нижний Тагил", "Архангельск", "Чита", "Калуга",
-    "Смоленск", "Волжский", "Курган", "Череповец", "Орёл", "Саранск",
-    "Вологда", "Владикавказ", "Мурманск", "Тамбов", "Стерлитамак",
-    "Грозный", "Якутск", "Кострома", "Комсомольск-на-Амуре", "Петрозаводск",
-    "Таганрог", "Нальчик", "Йошкар-Ола", "Шахты", "Дзержинск", "Братск",
-    "Орск", "Ангарск", "Благовещенск", "Энгельс", "Королёв", "Старый Оскол",
-    "Псков", "Бийск", "Прокопьевск", "Великий Новгород", "Рыбинск",
+    "Москва", "Санкт-Петербург", "Новосибирск", "Екатеринбург", "Казань", 
+    "Нижний Новгород", "Челябинск", "Самара", "Омск", "Ростов-на-Дону", 
+    "Уфа", "Красноярск", "Воронеж", "Пермь", "Волгоград", "Краснодар", 
+    "Саратов", "Тюмень", "Тольятти", "Ижевск", "Барнаул", "Ульяновск", 
+    "Иркутск", "Хабаровск", "Ярославль", "Владивосток", "Махачкала", 
+    "Томск", "Оренбург", "Кемерово", "Новокузнецк", "Рязань", "Астрахань", 
+    "Пенза", "Липецк", "Киров", "Чебоксары", "Тула", "Калининград", 
+    "Балашиха", "Курск", "Севастополь", "Сочи", "Ставрополь", "Улан-Удэ", 
+    "Тверь", "Магнитогорск", "Иваново", "Брянск", "Белгород", "Сургут", 
+    "Владимир", "Нижний Тагил", "Архангельск", "Чита", "Калуга", 
+    "Смоленск", "Волжский", "Курган", "Череповец", "Орёл", "Саранск", 
+    "Вологда", "Владикавказ", "Мурманск", "Тамбов", "Стерлитамак", 
+    "Грозный", "Якутск", "Кострома", "Комсомольск-на-Амуре", "Петрозаводск", 
+    "Таганрог", "Нальчик", "Йошкар-Ола", "Шахты", "Дзержинск", "Братск", 
+    "Орск", "Ангарск", "Благовещенск", "Энгельс", "Королёв", "Старый Оскол", 
+    "Псков", "Бийск", "Прокопьевск", "Великий Новгород", "Рыбинск", 
     "Химки", "Подольск", "Люберцы", "Южно-Сахалинск", "Армавир", "Северодвинск"
 ]))
 
@@ -101,26 +104,20 @@ def validate_class(class_name: str) -> Optional[str]:
         return f"{num}{letter}"
     return None
 
-def parse_duration(text: str) -> Optional[str]:
-    text = text.strip().lower()
-    if text in ["inf", "бес", "бесконечно", "0"]:
-        return None
-    match = re.match(r'^(\d+)([hdm])$', text)
-    if not match:
-        return "error"
-    amount = int(match.group(1))
-    unit = match.group(2)
-    if unit == 'h':
-        delta = timedelta(hours=amount)
-    elif unit == 'd':
-        delta = timedelta(days=amount)
-    elif unit == 'm':
-        delta = timedelta(minutes=amount)
-    else:
-        return "error"
-    return (datetime.now() + delta).isoformat()
+def clean_ai_text(text):
+    """Убирает Markdown и странные символы, делает текст чистым"""
+    text = re.sub(r'^#{1,6}\s*', '', text, flags=re.MULTILINE)  
+    text = text.replace('**', '').replace('__', '')             
+    text = re.sub(r'^>\s*', '', text, flags=re.MULTILINE)        
+    text = re.sub(r'\[([a-zA-Z])\[(\d+)\]\]', r'\1^\2', text)   
+    text = text.replace('[', '').replace(']', '')
+    return text.strip()
 
-# -------------------- НЕЙРО-ХУДОЖНИК (ГЕНЕРАЦИЯ ЛИСТА) --------------------
+async def send_long_message(message, text):
+    for i in range(0, len(text), 4000):
+        await message.reply_text(text[i:i+4000])
+
+# -------------------- НЕЙРО-ХУДОЖНИК --------------------
 def get_handwriting_font(size=32):
     font_paths = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -132,20 +129,13 @@ def get_handwriting_font(size=32):
             return ImageFont.truetype(fp, size)
         except:
             continue
-    font_path = "handwriting.ttf"
-    if not os.path.exists(font_path):
-        try:
-            url = "https://github.com/googlefonts/caveat/raw/master/fonts/ttf/Caveat-Regular.ttf"
-            urllib.request.urlretrieve(url, font_path)
-            return ImageFont.truetype(font_path, size)
-        except Exception as e:
-            logger.error(f"Не удалось скачать шрифт: {e}")
     return ImageFont.load_default()
 
 def create_notebook_image(text, is_math=True):
     width, height = 1000, 1400
     img = Image.new('RGB', (width, height), color=(255, 255, 255))
     draw = ImageDraw.Draw(img)
+    
     if is_math:
         for x in range(0, width, 25):
             draw.line([(x, 0), (x, height)], fill=(200, 200, 255), width=1)
@@ -155,17 +145,17 @@ def create_notebook_image(text, is_math=True):
         for y in range(50, height, 40):
             draw.line([(0, y), (width, y)], fill=(200, 220, 200), width=1)
         draw.line([(80, 0), (80, height)], fill=(255, 150, 150), width=2)
-
+        
     font_main = get_handwriting_font(32)
     try:
         font_math = ImageFont.truetype("DejaVuSans.ttf", 28)
     except:
         font_math = font_main
-
+        
     margin_x = 100 if not is_math else 50
     margin_y = 50
-    line_height = 65 if is_math else 40
-
+    line_height = 65 if is_math else 40 
+    
     lines = []
     for paragraph in text.split('\n'):
         if not paragraph.strip():
@@ -174,7 +164,7 @@ def create_notebook_image(text, is_math=True):
         chars_per_line = 40 if is_math else 60
         wrapped = textwrap.wrap(paragraph, width=chars_per_line)
         lines.extend(wrapped)
-
+        
     y = margin_y
     for line in lines:
         if y > height - 100:
@@ -215,16 +205,14 @@ def create_notebook_image(text, is_math=True):
                     current_x += w
                 x = current_x
         y += line_height
-
     bio = io.BytesIO()
     bio.name = 'notebook.png'
     img.save(bio, 'PNG')
     bio.seek(0)
     return bio
 
-# -------------------- OPTIONAL HEALTH-CHECK WEB SERVER --------------------
+# -------------------- OPTIONAL WEB SERVER --------------------
 web_app = Flask(__name__)
-
 @web_app.route("/")
 def home():
     return "GDZ bot is running", 200
@@ -252,6 +240,7 @@ def init_db():
     folder = os.path.dirname(DB_PATH)
     if folder:
         os.makedirs(folder, exist_ok=True)
+
     with db_connect() as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS users (
@@ -294,10 +283,6 @@ def init_db():
                 expires_at TEXT DEFAULT NULL
             )
         """)
-        promo_cols = {row[1] for row in conn.execute("PRAGMA table_info(promos)")}
-        if "expires_at" not in promo_cols:
-            conn.execute("ALTER TABLE promos ADD COLUMN expires_at TEXT DEFAULT NULL")
-
         conn.execute("""
             CREATE TABLE IF NOT EXISTS promo_uses (
                 user_id INTEGER NOT NULL,
@@ -337,13 +322,6 @@ def init_db():
             )
         """)
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS terms_acceptances (
-                user_id INTEGER PRIMARY KEY,
-                terms_version TEXT NOT NULL,
-                accepted_at TEXT DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        conn.execute("""
             CREATE TABLE IF NOT EXISTS shop_packages (
                 package_id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
@@ -353,13 +331,14 @@ def init_db():
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
         """)
-
+        
         conn.execute("DELETE FROM shop_packages")
         for package_id, package in DEFAULT_PACKAGES.items():
             conn.execute(
                 "INSERT OR REPLACE INTO shop_packages (package_id, title, amount, stars) VALUES (?, ?, ?, ?)",
                 (package_id, package["title"], package["amount"], package["stars"]),
             )
+            
         conn.execute("""
             INSERT OR IGNORE INTO promos (code, uses_left, bonus_amount) 
             VALUES ('SLEEP', 25, 15)
@@ -369,7 +348,7 @@ def get_user(user_id: int):
     with db_connect() as conn:
         return conn.execute(
             """SELECT region, school, class_name, bonus_requests, registration_step, sub_expires_at, sub_type
-            FROM users WHERE user_id = ?""",
+               FROM users WHERE user_id = ?""",
             (user_id,),
         ).fetchone()
 
@@ -379,14 +358,6 @@ def get_user_works(user_id: int):
             "SELECT id, subject, work_type, photo_file_id FROM user_works WHERE user_id=? ORDER BY id DESC",
             (user_id,)
         ).fetchall()
-
-def get_work_count(user_id: int, subject: str) -> int:
-    with db_connect() as conn:
-        row = conn.execute(
-            "SELECT COUNT(*) FROM user_works WHERE user_id=? AND subject=?",
-            (user_id, subject)
-        ).fetchone()
-        return row[0] if row else 0
 
 def add_user_work(user_id: int, subject: str, work_type: str, photo_file_id: str, description: str = ""):
     with db_connect() as conn:
@@ -401,16 +372,12 @@ def delete_user_work(work_id: int, user_id: int):
 
 def ensure_user(user_id: int):
     with db_connect() as conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO users (user_id) VALUES (?)",
-            (user_id,),
-        )
+        conn.execute("INSERT OR IGNORE INTO users (user_id) VALUES (?)", (user_id,))
 
 def begin_registration(user_id: int):
     with db_connect() as conn:
         conn.execute("""
-            INSERT INTO users
-            (user_id, region, school, class_name, bonus_requests, registration_step)
+            INSERT INTO users (user_id, region, school, class_name, bonus_requests, registration_step)
             VALUES (?, '', '', '', 0, 'region')
             ON CONFLICT(user_id) DO UPDATE SET
                 registration_step = 'region',
@@ -430,10 +397,7 @@ def update_registration(user_id: int, field: str, value: str, next_step: str):
 
 def finish_registration(user_id: int):
     with db_connect() as conn:
-        conn.execute(
-            "UPDATE users SET registration_step = '' WHERE user_id = ?",
-            (user_id,),
-        )
+        conn.execute("UPDATE users SET registration_step = '' WHERE user_id = ?", (user_id,))
 
 def get_daily_used(user_id: int) -> int:
     today = date.today().isoformat()
@@ -442,30 +406,24 @@ def get_daily_used(user_id: int) -> int:
             "SELECT request_count FROM daily_usage WHERE user_id=? AND usage_date=?",
             (user_id, today),
         ).fetchone()
-        return row[0] if row else 0
+    return row[0] if row else 0
 
 def get_balance(user_id: int) -> int:
     with db_connect() as conn:
-        row = conn.execute(
-            "SELECT bonus_requests FROM users WHERE user_id=?",
-            (user_id,),
-        ).fetchone()
-        return max(0, int(row[0])) if row else 0
+        row = conn.execute("SELECT bonus_requests FROM users WHERE user_id=?", (user_id,)).fetchone()
+    return max(0, int(row[0])) if row else 0
 
 def add_balance(user_id: int, amount: int, reason: str, reference: Optional[str] = None):
     if amount <= 0:
         raise ValueError("Balance amount must be positive")
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        exists = conn.execute(
-            "SELECT 1 FROM users WHERE user_id=?", (user_id,)
-        ).fetchone()
+        exists = conn.execute("SELECT 1 FROM users WHERE user_id=?", (user_id,)).fetchone()
         if not exists:
             return False
         if reference:
             cur = conn.execute(
-                """INSERT OR IGNORE INTO balance_ledger
-                (user_id, amount, reason, reference) VALUES (?, ?, ?, ?)""",
+                "INSERT OR IGNORE INTO balance_ledger (user_id, amount, reason, reference) VALUES (?, ?, ?, ?)",
                 (user_id, amount, reason, reference),
             )
             if cur.rowcount == 0:
@@ -475,10 +433,7 @@ def add_balance(user_id: int, amount: int, reason: str, reference: Optional[str]
                 "INSERT INTO balance_ledger (user_id, amount, reason) VALUES (?, ?, ?)",
                 (user_id, amount, reason),
             )
-        conn.execute(
-            "UPDATE users SET bonus_requests = bonus_requests + ? WHERE user_id=?",
-            (amount, user_id),
-        )
+        conn.execute("UPDATE users SET bonus_requests = bonus_requests + ? WHERE user_id=?", (amount, user_id))
         return True
 
 def consume_request(user_id: int, cost: int = 1, require_paid: bool = False):
@@ -490,10 +445,11 @@ def consume_request(user_id: int, cost: int = 1, require_paid: bool = False):
         ).fetchone()
         if not row:
             return False, "Сначала настрой профиль командой /start."
+            
         bonus = row[0]
         sub_expires_at = row[1]
         sub_type = row[2]
-
+        
         if sub_expires_at and datetime.now() < datetime.fromisoformat(sub_expires_at):
             if sub_type == "sub_1m_15":
                 row_daily = conn.execute(
@@ -507,11 +463,11 @@ def consume_request(user_id: int, cost: int = 1, require_paid: bool = False):
 
         if require_paid:
             if bonus < cost:
-                return False, "Этот уровень доступен только с купленными решениями (нужно хотя бы 1 на балансе)."
+                return False, "Этот уровень доступен только с купленными решениями."
             conn.execute("UPDATE users SET bonus_requests=bonus_requests-? WHERE user_id=?", (cost, user_id))
             conn.execute("INSERT INTO balance_ledger (user_id, amount, reason) VALUES (?, ?, ?)", (user_id, -cost, "Использовано PRO-решений"))
             return True, "OK"
-
+            
         if bonus >= cost:
             conn.execute("UPDATE users SET bonus_requests=bonus_requests-? WHERE user_id=?", (cost, user_id))
             conn.execute("INSERT INTO balance_ledger (user_id, amount, reason) VALUES (?, ?, ?)", (user_id, -cost, f"Использовано {cost} доп. решений"))
@@ -522,10 +478,10 @@ def consume_request(user_id: int, cost: int = 1, require_paid: bool = False):
             (user_id, today),
         ).fetchone()
         used = row_daily[0] if row_daily else 0
-
+        
         if used + cost > FREE_DAILY_LIMIT:
-            return False, f"Не хватает решений. Для этого действия нужно {cost} шт., а бесплатных осталось {max(0, FREE_DAILY_LIMIT - used)}. Купи в магазине."
-
+            return False, f"Не хватает решений. Бесплатных осталось {max(0, FREE_DAILY_LIMIT - used)}. Купи в магазине."
+            
         conn.execute("""
             INSERT INTO daily_usage (user_id, usage_date, request_count)
             VALUES (?, ?, ?)
@@ -538,20 +494,14 @@ def redeem_promo(user_id: int, code: str):
     code = code.strip().upper()
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        user = conn.execute(
-            "SELECT user_id FROM users WHERE user_id=? AND registration_step=''",
-            (user_id,),
-        ).fetchone()
+        user = conn.execute("SELECT user_id FROM users WHERE user_id=? AND registration_step=''", (user_id,)).fetchone()
         if not user:
             return False, "Сначала закончи регистрацию через /start."
-
-        promo = conn.execute(
-            "SELECT uses_left, bonus_amount, expires_at FROM promos WHERE code=?", (code,)
-        ).fetchone()
-
+        
+        promo = conn.execute("SELECT uses_left, bonus_amount, expires_at FROM promos WHERE code=?", (code,)).fetchone()
         if not promo or promo[0] <= 0:
             return False, "Промокод не найден или его активации закончились."
-
+            
         if promo[2]:
             try:
                 exp_date = datetime.fromisoformat(promo[2])
@@ -559,25 +509,14 @@ def redeem_promo(user_id: int, code: str):
                     return False, "Срок действия этого промокода истек."
             except ValueError:
                 pass
-
-        if conn.execute(
-            "SELECT 1 FROM promo_uses WHERE user_id=? AND code=?",
-            (user_id, code),
-        ).fetchone():
+                
+        if conn.execute("SELECT 1 FROM promo_uses WHERE user_id=? AND code=?", (user_id, code)).fetchone():
             return False, "Ты уже активировал этот промокод."
-
-        conn.execute(
-            "INSERT INTO promo_uses (user_id, code) VALUES (?, ?)", (user_id, code)
-        )
+            
+        conn.execute("INSERT INTO promo_uses (user_id, code) VALUES (?, ?)", (user_id, code))
         conn.execute("UPDATE promos SET uses_left=uses_left-1 WHERE code=?", (code,))
-        conn.execute(
-            "UPDATE users SET bonus_requests=bonus_requests+? WHERE user_id=?",
-            (promo[1], user_id),
-        )
-        conn.execute(
-            "INSERT INTO balance_ledger (user_id, amount, reason) VALUES (?, ?, ?)",
-            (user_id, promo[1], f"Активация промокода {code}"),
-        )
+        conn.execute("UPDATE users SET bonus_requests=bonus_requests+? WHERE user_id=?", (promo[1], user_id))
+        conn.execute("INSERT INTO balance_ledger (user_id, amount, reason) VALUES (?, ?, ?)", (user_id, promo[1], f"Активация промокода {code}"))
         return True, f"Начислено дополнительных решений: {promo[1]}."
 
 def get_packages(active_only: bool = True):
@@ -587,18 +526,12 @@ def get_packages(active_only: bool = True):
     query += " ORDER BY stars, amount"
     with db_connect() as conn:
         rows = conn.execute(query).fetchall()
-        return {
-            row[0]: {"title": row[1], "amount": int(row[2]), "stars": int(row[3])}
-            for row in rows
-        }
+    return {row[0]: {"title": row[1], "amount": int(row[2]), "stars": int(row[3])} for row in rows}
 
 def get_package(package_id: str):
     with db_connect() as conn:
-        row = conn.execute(
-            "SELECT title, amount, stars FROM shop_packages WHERE package_id=? AND active=1",
-            (package_id,),
-        ).fetchone()
-        return {"title": row[0], "amount": int(row[1]), "stars": int(row[2])} if row else None
+        row = conn.execute("SELECT title, amount, stars FROM shop_packages WHERE package_id=? AND active=1", (package_id,)).fetchone()
+    return {"title": row[0], "amount": int(row[1]), "stars": int(row[2])} if row else None
 
 # -------------------- GEMINI --------------------
 async def generate_content(contents, system_instruction=None, is_pro=False):
@@ -631,14 +564,14 @@ def friendly_ai_error(error: Exception) -> str:
     if "404" in raw or "not found" in raw:
         return "Не найдена модель Gemini. Проверь GEMINI_MODEL в настройках Railway."
     if "429" in raw or "resource_exhausted" in raw or "quota" in raw:
-        return "Сейчас превышен лимит запросов к Gemini. Попробуй немного позже."
+        return "Сейчас превышен лимит запросов к Gemini. Попробуй позже."
     if "api key" in raw or "401" in raw or "403" in raw or "permission" in raw:
-        return "Не удалось авторизоваться в Gemini. Проверь GEMINI_API_KEY в Railway."
+        return "Не удалось авторизоваться в Gemini. Проверь GEMINI_API_KEY."
     if "503" in raw or "unavailable" in raw:
-        return "Сервера Google сейчас перегружены. Пожалуйста, попробуй отправить задание ещё раз через минуту."
+        return "Сервера Google перегружены. Попробуй через минуту."
     return "Не получилось обработать запрос. Попробуй ещё раз позже."
 
-# -------------------- UI: PROFILE / SHOP / WORKS --------------------
+# -------------------- UI --------------------
 def main_menu_keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("📝 Решить задание", callback_data="menu_solve")],
@@ -677,24 +610,21 @@ def shop_keyboard():
     rows = []
     for package_id, package in get_packages().items():
         price_text = f"{package['stars']} ⭐"
-        rows.append([InlineKeyboardButton(
-            f"{package['title']} — {price_text}",
-            callback_data=f"buy:{package_id}",
-        )])
+        rows.append([InlineKeyboardButton(f"{package['title']} — {price_text}", callback_data=f"buy:{package_id}")])
     rows.append([InlineKeyboardButton("⬅️ В профиль", callback_data="menu_profile")])
     return InlineKeyboardMarkup(rows)
 
 def balance_text(user_id: int):
     user = get_user(user_id)
-    if not user:
-        return "Ошибка."
+    if not user: return "Ошибка."
     sub_exp = user[5]
     sub_type = user[6]
+    
     sub_info = "Нет активной подписки"
     if sub_exp and datetime.now() < datetime.fromisoformat(sub_exp):
         name = DEFAULT_PACKAGES.get(sub_type, {}).get("title", "Подписка")
         sub_info = f"Активна: {name}\nДействует до: {datetime.fromisoformat(sub_exp).strftime('%d.%m.%Y %H:%M')}"
-
+        
     bonus = get_balance(user_id)
     used = get_daily_used(user_id)
     free_left = max(0, FREE_DAILY_LIMIT - used)
@@ -707,7 +637,7 @@ def balance_text(user_id: int):
         "• Слабый/Средний ученик = 1 шт.\n"
         "• Сильный ученик (PRO) = 2 шт.\n"
         "• Листочек с решением = 3 шт.\n\n"
-        "Дополнительные решения не сгорают по окончании дня."
+        "Дополнительные решения не сгорают."
     )
 
 async def show_profile(message, user_id: int, first_name: str):
@@ -716,10 +646,11 @@ async def show_profile(message, user_id: int, first_name: str):
         await message.reply_text("Сначала настрой профиль командой /start.")
         return
     region, school, class_name, bonus, _, sub_exp, sub_type = user
+    
     sub_info = "Нет"
     if sub_exp and datetime.now() < datetime.fromisoformat(sub_exp):
         sub_info = DEFAULT_PACKAGES.get(sub_type, {}).get("title", "Подписка")
-
+        
     await message.reply_text(
         "👤 Твой профиль\n\n"
         f"Никнейм: {first_name}\n"
@@ -732,57 +663,36 @@ async def show_profile(message, user_id: int, first_name: str):
         reply_markup=profile_keyboard()
     )
 
-# -------------------- ОБРАБОТЧИКИ КОМАНД --------------------
+# -------------------- HANDLERS --------------------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     ensure_user(user_id)
     user = get_user(user_id)
     if not user or user[4]:
-        # Начинаем регистрацию
         begin_registration(user_id)
-        await update.message.reply_text(
-            "👋 Привет! Давай познакомимся.\n\n"
-            "В каком городе ты живёшь? Напиши название (например, Москва)."
-        )
+        await update.message.reply_text("👋 Привет! Давай познакомимся.\n\nВ каком городе ты живёшь? Напиши название.")
         return
-    # Профиль уже есть
-    await update.message.reply_text(
-        "👋 С возвращением! Выбери действие:",
-        reply_markup=main_menu_keyboard()
-    )
+    await update.message.reply_text("👋 С возвращением! Выбери действие:", reply_markup=main_menu_keyboard())
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "📖 Помощь:\n"
-        "/start - начать или перезапустить\n"
-        "/menu - главное меню\n"
-        "/profile - профиль\n"
-        "/balance - баланс и лимиты\n"
-        "/shop - магазин\n"
-        "/promo - активировать промокод\n"
-        "/works - мои работы\n\n"
-        "Чтобы решить задание, нажми «Решить задание» в меню или просто отправь фото/текст задания."
+        "/start - начать\n/menu - меню\n/profile - профиль\n/balance - лимиты\n"
+        "/shop - магазин\n/promo - промокод\n/works - работы\n\n"
+        "Чтобы решить задание, отправь фото или текст."
     )
 
 async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "Главное меню:",
-        reply_markup=main_menu_keyboard()
-    )
+    await update.message.reply_text("Главное меню:", reply_markup=main_menu_keyboard())
 
 async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = update.effective_user.id
-    await show_profile(update.message, user_id, update.effective_user.first_name)
+    await show_profile(update.message, update.effective_user.id, update.effective_user.first_name)
 
 async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = update.effective_user.id
-    await update.message.reply_text(balance_text(user_id))
+    await update.message.reply_text(balance_text(update.effective_user.id))
 
 async def shop_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "🛒 Магазин решений. Выбери пакет:",
-        reply_markup=shop_keyboard()
-    )
+    await update.message.reply_text("🛒 Магазин решений:", reply_markup=shop_keyboard())
 
 async def promo_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("Введи промокод:")
@@ -791,17 +701,13 @@ async def works_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     works = get_user_works(user_id)
     if not works:
-        await update.message.reply_text(
-            "У тебя пока нет сохранённых работ. Добавь первую!",
-            reply_markup=works_keyboard()
-        )
+        await update.message.reply_text("У тебя пока нет сохранённых работ.", reply_markup=works_keyboard())
         return
     text = "📂 Твои работы:\n\n"
     for work in works:
         text += f"• {work[1]} — {work[2]}\n"
     await update.message.reply_text(text, reply_markup=works_keyboard())
 
-# -------------------- ОБРАБОТЧИКИ CALLBACK --------------------
 async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
@@ -812,18 +718,13 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("Главное меню:", reply_markup=main_menu_keyboard())
     elif data == "menu_profile":
         await query.edit_message_text("👤 Профиль", reply_markup=profile_keyboard())
-        # Можно вызвать show_profile, но он отправляет новое сообщение, поэтому просто покажем клавиатуру
-        # или отправим текст заново
         await show_profile(query.message, user_id, query.from_user.first_name)
     elif data == "menu_balance":
         await query.edit_message_text(balance_text(user_id), reply_markup=main_menu_keyboard())
     elif data == "menu_works":
         works = get_user_works(user_id)
         if not works:
-            await query.edit_message_text(
-                "У тебя пока нет сохранённых работ. Добавь первую!",
-                reply_markup=works_keyboard()
-            )
+            await query.edit_message_text("У тебя пока нет сохранённых работ.", reply_markup=works_keyboard())
         else:
             text = "📂 Твои работы:\n\n"
             for work in works:
@@ -833,41 +734,25 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("Введи промокод:")
         context.user_data['awaiting_promo'] = True
     elif data == "menu_about":
-        await query.edit_message_text(
-            "ℹ️ О боте:\nЭтот бот помогает решать задания с помощью ИИ. "
-            "Бесплатно 2 решения в день. Можно купить дополнительные или подписку.",
-            reply_markup=main_menu_keyboard()
-        )
+        await query.edit_message_text("ℹ️ Бот-помощник с ИИ. 2 бесплатных решения в день.", reply_markup=main_menu_keyboard())
     elif data == "menu_help_support":
-        await query.edit_message_text(
-            "🆘 Поддержка: @your_support_username",
-            reply_markup=main_menu_keyboard()
-        )
+        await query.edit_message_text("🆘 Поддержка: @your_support_username", reply_markup=main_menu_keyboard())
     elif data == "menu_solve":
-        await query.edit_message_text(
-            "Отправь мне фото задания или напиши текст. Я решу!",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("⬅️ Назад", callback_data="menu_home")]
-            ])
-        )
+        await query.edit_message_text("Отправь мне фото задания или напиши текст. Я решу!", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Назад", callback_data="menu_home")]]))
     elif data == "shop_open":
-        await query.edit_message_text(
-            "🛒 Магазин решений. Выбери пакет:",
-            reply_markup=shop_keyboard()
-        )
+        await query.edit_message_text("🛒 Магазин решений:", reply_markup=shop_keyboard())
     elif data.startswith("buy:"):
         package_id = data.split(":")[1]
         package = get_package(package_id)
         if not package:
             await query.edit_message_text("Пакет не найден.")
             return
-        # Отправляем инвойс
         await context.bot.send_invoice(
             chat_id=user_id,
             title=package["title"],
             description=f"Покупка: {package['title']}",
             payload=package_id,
-            provider_token="",  # для Stars не нужен
+            provider_token="",
             currency="XTR",
             prices=[LabeledPrice(label=package["title"], amount=package["stars"])],
         )
@@ -879,120 +764,121 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("Введи новый класс (например, 9А):")
         context.user_data['editing'] = 'class'
     elif data == "work_add_start":
-        await query.edit_message_text("Отправь фото работы и в подписи укажи предмет и тип (например, 'Математика контрольная').")
+        await query.edit_message_text("Отправь фото работы и в подписи укажи предмет и тип.")
         context.user_data['adding_work'] = True
     elif data.startswith("work_del:"):
         work_id = int(data.split(":")[1])
         delete_user_work(work_id, user_id)
         await query.edit_message_text("Работа удалена.", reply_markup=works_keyboard())
 
-# -------------------- ОБРАБОТЧИК ТЕКСТА И ФОТО --------------------
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = update.effective_user.id
-    user = get_user(user_id)
-    if not user:
-        await update.message.reply_text("Пожалуйста, начни с /start")
-        return
-
-    # Регистрация
-    if user[4]:  # registration_step не пуст
-        step = user[4]
-        text = update.message.text.strip() if update.message.text else ""
-        if step == 'region':
-            city = validate_city(text)
-            if not city:
-                await update.message.reply_text("Город не найден. Попробуй ещё раз (например, Москва).")
-                return
-            update_registration(user_id, 'region', city, 'school')
-            await update.message.reply_text("Отлично! Теперь напиши свою школу (или «нет», если не хочешь указывать).")
-        elif step == 'school':
-            school = text if text.lower() != 'нет' else ''
-            update_registration(user_id, 'school', school, 'class_name')
-            await update.message.reply_text("И последнее: какой ты класс? (например, 9А)")
-        elif step == 'class_name':
-            class_name = validate_class(text)
-            if not class_name:
-                await update.message.reply_text("Не понял класс. Напиши в формате 9А, 10Б и т.д.")
-                return
-            update_registration(user_id, 'class_name', class_name, '')
-            finish_registration(user_id)
-            await update.message.reply_text(
-                "✅ Регистрация завершена! Теперь ты можешь решать задания.",
-                reply_markup=main_menu_keyboard()
-            )
-        return
-
-    # Ожидание промокода
-    if context.user_data.get('awaiting_promo'):
-        context.user_data['awaiting_promo'] = False
-        success, msg = redeem_promo(user_id, update.message.text)
-        await update.message.reply_text(msg)
-        return
-
-    # Редактирование профиля
-    if context.user_data.get('editing'):
-        field = context.user_data.pop('editing')
-        if field == 'city':
-            city = validate_city(update.message.text)
-            if not city:
-                await update.message.reply_text("Город не найден.")
-                return
-            update_registration(user_id, 'region', city, '')
-            await update.message.reply_text("Город обновлён.")
-        elif field == 'class':
-            class_name = validate_class(update.message.text)
-            if not class_name:
-                await update.message.reply_text("Неверный формат класса.")
-                return
-            update_registration(user_id, 'class_name', class_name, '')
-            await update.message.reply_text("Класс обновлён.")
-        return
-
-    # Добавление работы
-    if context.user_data.get('adding_work'):
-        if update.message.photo:
-            # Берём предмет и тип из подписи
-            caption = update.message.caption or "Без описания"
-            # Простейший парсинг: первое слово - предмет, остальное - тип
-            parts = caption.split(maxsplit=1)
-            subject = parts[0] if parts else "Другое"
-            work_type = parts[1] if len(parts) > 1 else "Работа"
-            photo_file_id = update.message.photo[-1].file_id
-            add_user_work(user_id, subject, work_type, photo_file_id, caption)
-            await update.message.reply_text("✅ Работа сохранена!")
-            context.user_data['adding_work'] = False
-        else:
-            await update.message.reply_text("Пожалуйста, отправь фото работы.")
-        return
-
-    # Решение задания (текст или фото)
-    text = update.message.text
-    photo = update.message.photo[-1] if update.message.photo else None
-
-    if not text and not photo:
-        await update.message.reply_text("Отправь текст или фото задания.")
-        return
-
-    # Проверяем лимиты (1 запрос по умолчанию, для PRO - 2, листочек - 3)
-    # Здесь упрощённо: считаем, что пользователь хочет обычное решение (1)
-    success, msg = consume_request(user_id, cost=1)
-    if not success:
-        await update.message.reply_text(msg)
-        return
-
-    # Отправляем в Gemini
-    await update.message.reply_text("⏳ Решаю...")
-
     try:
+        user_id = update.effective_user.id
+        user = get_user(user_id)
+        if not user:
+            await update.message.reply_text("Пожалуйста, начни с /start")
+            return
+
+        # --- РЕГИСТРАЦИЯ ---
+        if user[4]:  
+            step = user[4]
+            text = update.message.text.strip() if update.message.text else ""
+            if step == 'region':
+                city = validate_city(text)
+                if not city:
+                    await update.message.reply_text("Город не найден. Попробуй ещё раз.")
+                    return
+                update_registration(user_id, 'region', city, 'school')
+                await update.message.reply_text("Отлично! Теперь напиши свою школу (или «нет»).")
+            elif step == 'school':
+                school = text if text.lower() != 'нет' else ''
+                update_registration(user_id, 'school', school, 'class_name')
+                await update.message.reply_text("Какой ты класс? (например, 9А)")
+            elif step == 'class_name':
+                class_name = validate_class(text)
+                if not class_name:
+                    await update.message.reply_text("Не понял класс. Напиши в формате 9А, 10Б.")
+                    return
+                update_registration(user_id, 'class_name', class_name, '')
+                finish_registration(user_id)
+                await update.message.reply_text("✅ Регистрация завершена!", reply_markup=main_menu_keyboard())
+            return
+
+        # --- ПРОМОКОД ---
+        if context.user_data.get('awaiting_promo'):
+            context.user_data['awaiting_promo'] = False
+            success, msg = redeem_promo(user_id, update.message.text)
+            await update.message.reply_text(msg)
+            return
+
+        # --- РЕДАКТИРОВАНИЕ ПРОФИЛЯ ---
+        if context.user_data.get('editing'):
+            field = context.user_data.pop('editing')
+            if field == 'city':
+                city = validate_city(update.message.text)
+                if not city:
+                    await update.message.reply_text("Город не найден.")
+                    return
+                update_registration(user_id, 'region', city, '')
+                await update.message.reply_text("Город обновлён.")
+            elif field == 'class':
+                class_name = validate_class(update.message.text)
+                if not class_name:
+                    await update.message.reply_text("Неверный формат класса.")
+                    return
+                update_registration(user_id, 'class_name', class_name, '')
+                await update.message.reply_text("Класс обновлён.")
+            return
+
+        # --- ДОБАВЛЕНИЕ РАБОТЫ ---
+        if context.user_data.get('adding_work'):
+            if update.message.photo:
+                caption = update.message.caption or "Без описания"
+                parts = caption.split(maxsplit=1)
+                subject = parts[0] if parts else "Другое"
+                work_type = parts[1] if len(parts) > 1 else "Работа"
+                photo_file_id = update.message.photo[-1].file_id
+                add_user_work(user_id, subject, work_type, photo_file_id, caption)
+                await update.message.reply_text("✅ Работа сохранена!")
+                context.user_data['adding_work'] = False
+            else:
+                await update.message.reply_text("Пожалуйста, отправь фото работы.")
+            return
+
+        # --- РЕШЕНИЕ ЗАДАНИЯ ---
+        text = update.message.text or update.message.caption
+        photo = update.message.photo[-1] if update.message.photo else None
+
+        if not text and not photo:
+            await update.message.reply_text("Отправь текст или фото задания.")
+            return
+
+        success, msg = consume_request(user_id, cost=1)
+        if not success:
+            await update.message.reply_text(msg)
+            return
+
+        await update.message.reply_text("⏳ Решаю...")
+
+        # Системный промпт с жесткими правилами
+        system_instruction = (
+            "Ты — умный школьный помощник. Выполняй задания строго по правилам:\n"
+            "1. Пиши БЕЗ Markdown-разметки (никаких **, ##, --).\n"
+            "2. Для степеней используй символы ², ³. Дроби пиши через слэш (1/2), без квадратных скобок.\n"
+            "3. Если просят написать письмо, сочинение или серьезный текст, пиши развернуто, с вступлением, основной частью и заключением.\n"
+            "4. Если нужно составить предложения или текст по параметрам, строго соблюдай количество и условия.\n"
+            "5. Если это русский язык: объясняй, почему пропущена буква (проверочное слово), что подчеркнуть (грамматические основы, причастные обороты) и как это выделить.\n"
+            "6. Если нужна таблица, создай её в виде текста.\n"
+            "7. В САМОМ НАЧАЛЕ ОТВЕТА В СКОБКАХ БОЛЬШИМИ БУКВАМИ НАПИШИ ПОЯСНЕНИЕ: (ВНИМАНИЕ! СИМВОЛЫ ² И ³ ОЗНАЧАЮТ СТЕПЕНЬ, А ДРОБИ ЗАПИСАНЫ ЧЕРЕЗ СЛЭШ /).\n"
+        )
+
         if photo:
-            # Скачиваем фото
             file = await context.bot.get_file(photo.file_id)
             file_path = f"temp_{user_id}.jpg"
             await file.download_to_drive(file_path)
             with open(file_path, "rb") as f:
                 image_data = f.read()
             os.remove(file_path)
-            # Для Gemini передаём изображение
             contents = [
                 types.Part.from_bytes(data=image_data, mime_type="image/jpeg"),
                 "Реши задание на фото. Напиши подробное решение."
@@ -1000,27 +886,24 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             contents = f"Реши задание: {text}. Напиши подробное решение."
 
-        system_instruction = (
-            "Ты — помощник в решении школьных заданий. Отвечай понятно, по шагам. "
-            "Используй символы ², ³ для степеней, дроби пиши через слэш (например, 1/2). "
-            "Не используй квадратные скобки для обозначения дробей или степеней. "
-            "Если это русский язык или литература, объясняй правила, подчёркивания и т.д."
-        )
-
         answer = await generate_content(contents, system_instruction=system_instruction)
-        # Умная проверка: удаляем артефакты
-        answer = re.sub(r'\[([a-zA-Z])\[(\d+)\]\]', r'\1^\2', answer)
-        answer = answer.replace('[', '').replace(']', '')
-
-        await update.message.reply_text(answer)
+        answer = clean_ai_text(answer)
+        
+        # ЖЕСТКАЯ ПРОВЕРКА: Если в ответе есть дроби или степени, и ИИ забыл написать пояснение, добавляем его принудительно.
+        if '²' in answer or '³' in answer or re.search(r'\d+\s*/\s*\d+', answer):
+            disclaimer = "(ВНИМАНИЕ! ЗНАКИ ² И ³ ОЗНАЧАЮТ СТЕПЕНЬ (КВАДРАТ И КУБ). ДРОБИ НАПИСАНЫ ЧЕРЕЗ СЛЭШ (/), НАПРИМЕР 1/2.)\n\n"
+            # Если ИИ уже написал что-то похожее в начале, не дублируем
+            if not answer.upper().startswith("(ВНИМАНИЕ"):
+                answer = disclaimer + answer
+        
+        await send_long_message(update.message, answer)
 
     except Exception as e:
-        await update.message.reply_text(friendly_ai_error(e))
+        logger.exception("Ошибка в handle_message")
+        await update.message.reply_text(f"Произошла ошибка: {e}")
 
-# -------------------- ПЛАТЕЖИ --------------------
 async def precheckout_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.pre_checkout_query
-    await query.answer(ok=True)
+    await update.pre_checkout_query.answer(ok=True)
 
 async def successful_payment_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
@@ -1031,19 +914,15 @@ async def successful_payment_callback(update: Update, context: ContextTypes.DEFA
 
     package = get_package(package_id)
     if not package:
-        await update.message.reply_text("Ошибка: пакет не найден.")
         return
 
-    # Записываем платёж
     with db_connect() as conn:
         conn.execute(
             "INSERT OR IGNORE INTO star_payments (user_id, package_id, stars, requests, telegram_charge_id) VALUES (?, ?, ?, ?, ?)",
             (user_id, package_id, stars, package["amount"], charge_id)
         )
 
-    # Начисляем
     if package_id.startswith("sub_"):
-        # Подписка
         duration = None
         if "1m" in package_id:
             duration = timedelta(days=30)
@@ -1054,24 +933,18 @@ async def successful_payment_callback(update: Update, context: ContextTypes.DEFA
         if duration:
             expires = (datetime.now() + duration).isoformat()
             with db_connect() as conn:
-                conn.execute(
-                    "UPDATE users SET sub_expires_at=?, sub_type=? WHERE user_id=?",
-                    (expires, package_id, user_id)
-                )
+                conn.execute("UPDATE users SET sub_expires_at=?, sub_type=? WHERE user_id=?", (expires, package_id, user_id))
             await update.message.reply_text(f"✅ Подписка «{package['title']}» активирована!")
     else:
-        # Пакет решений
-        add_balance(user_id, package["amount"], f"Покупка пакета {package['title']}", charge_id)
+        add_balance(user_id, package["amount"], f"Покупка {package['title']}", charge_id)
         await update.message.reply_text(f"✅ Начислено {package['amount']} решений!")
 
-# -------------------- ЗАПУСК --------------------
 def main():
     init_db()
     threading.Thread(target=run_web, daemon=True).start()
 
     application = Application.builder().token(TELEGRAM_TOKEN).build()
 
-    # Команды
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("menu", menu_command))
@@ -1081,14 +954,10 @@ def main():
     application.add_handler(CommandHandler("promo", promo_command))
     application.add_handler(CommandHandler("works", works_command))
 
-    # Колбэки
     application.add_handler(CallbackQueryHandler(button_callback))
-
-    # Платежи
     application.add_handler(PreCheckoutQueryHandler(precheckout_callback))
     application.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, successful_payment_callback))
 
-    # Текст и фото
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     application.add_handler(MessageHandler(filters.PHOTO, handle_message))
 
