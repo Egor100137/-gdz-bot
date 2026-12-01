@@ -77,7 +77,22 @@ MORNING_PHRASES = [
 
 RUSSIAN_CITIES = list(set([
     "Москва", "Санкт-Петербург", "Новосибирск", "Екатеринбург", "Казань", 
-    "Нижний Новгород", "Челябинск", "Самара", "Омск", "Ростов-на-Дону"
+    "Нижний Новгород", "Челябинск", "Самара", "Омск", "Ростов-на-Дону", 
+    "Уфа", "Красноярск", "Воронеж", "Пермь", "Волгоград", "Краснодар", 
+    "Саратов", "Тюмень", "Тольятти", "Ижевск", "Барнаул", "Ульяновск", 
+    "Иркутск", "Хабаровск", "Ярославль", "Владивосток", "Махачкала", 
+    "Томск", "Оренбург", "Кемерово", "Новокузнецк", "Рязань", "Астрахань", 
+    "Пенза", "Липецк", "Киров", "Чебоксары", "Тула", "Калининград", 
+    "Балашиха", "Курск", "Севастополь", "Сочи", "Ставрополь", "Улан-Удэ", 
+    "Тверь", "Магнитогорск", "Иваново", "Брянск", "Белгород", "Сургут", 
+    "Владимир", "Нижний Тагил", "Архангельск", "Чита", "Калуга", 
+    "Смоленск", "Волжский", "Курган", "Череповец", "Орёл", "Саранск", 
+    "Вологда", "Владикавказ", "Мурманск", "Тамбов", "Стерлитамак", 
+    "Грозный", "Якутск", "Кострома", "Комсомольск-на-Амуре", "Петрозаводск", 
+    "Таганрог", "Нальчик", "Йошкар-Ола", "Шахты", "Дзержинск", "Братск", 
+    "Орск", "Ангарск", "Благовещенск", "Энгельс", "Королёв", "Старый Оскол", 
+    "Псков", "Бийск", "Прокопьевск", "Великий Новгород", "Рыбинск", 
+    "Химки", "Подольск", "Люберцы", "Южно-Сахалинск", "Армавир", "Северодвинск"
 ]))
 
 def validate_city(city_name: str) -> Optional[str]:
@@ -116,19 +131,18 @@ def prepare_text_for_notebook(text):
     return text.strip()
 
 # =========================================================================================
-# -------------------- MATPLOTLIB IMAGE GENERATOR (ALISA STYLE) --------------------
+# -------------------- MATPLOTLIB IMAGE & PDF GENERATOR --------------------
 # =========================================================================================
-def create_math_image_matplotlib(text, watermark=WATERMARK_NAME):
+def create_math_file(text, watermark=WATERMARK_NAME, file_format='png'):
+    """Генерирует либо PNG, либо PDF с идеальным решением."""
     lines = text.split('\n')
     fig, ax = plt.subplots(figsize=(8, 11), dpi=150)
     ax.set_facecolor('white')
     fig.patch.set_facecolor('white')
     ax.axis('off')
     
-    for x in range(0, 20):
-        ax.axvline(x, color='#e0e0ff', linewidth=0.5, zorder=1)
-    for y in range(0, 30):
-        ax.axhline(y, color='#e0e0ff', linewidth=0.5, zorder=1)
+    for x in range(0, 20): ax.axvline(x, color='#e0e0ff', linewidth=0.5, zorder=1)
+    for y in range(0, 30): ax.axhline(y, color='#e0e0ff', linewidth=0.5, zorder=1)
         
     x_pos = 1
     y_pos = 25
@@ -139,22 +153,26 @@ def create_math_image_matplotlib(text, watermark=WATERMARK_NAME):
             y_pos -= line_height
             continue
             
-        if any(c in line for c in ['=', '+', '-', '/', '^', 'x', 'y']):
-            try:
+        if any(c in line for c in ['=', '+', '-', '/', '^', 'x', 'y', '\\']):
+            try: 
                 ax.text(x_pos, y_pos, f"${line}$", fontsize=14, va='top', ha='left', color='#000033', zorder=2, usetex=False)
-            except:
+            except: 
                 ax.text(x_pos, y_pos, line, fontsize=12, va='top', ha='left', color='#000033', zorder=2)
-        else:
+        else: 
             ax.text(x_pos, y_pos, line, fontsize=12, va='top', ha='left', color='#000033', zorder=2)
-            
         y_pos -= line_height
         
     ax.text(19, 1, f"Решено в {watermark}", fontsize=8, color='#b0b0b0', ha='right', va='bottom', zorder=3)
     
     bio = io.BytesIO()
-    plt.savefig(bio, format='png', bbox_inches='tight', pad_inches=0.5, facecolor='white')
+    if file_format == 'pdf':
+        plt.savefig(bio, format='pdf', bbox_inches='tight', pad_inches=0.5, facecolor='white')
+        bio.name = 'Решение.pdf'
+    else:
+        plt.savefig(bio, format='png', bbox_inches='tight', pad_inches=0.5, facecolor='white')
+        bio.name = 'Решение.png'
+        
     plt.close(fig)
-    bio.name = 'math_solution.png'
     bio.seek(0)
     return bio
 
@@ -184,34 +202,26 @@ def create_russian_image_pil(text, watermark=WATERMARK_NAME):
         
     font_main = get_font(32)
     font_small = get_font(20)
-
     wm_font = get_font(20)
     wm_text = f"Решено в {watermark}"
     bbox = draw.textbbox((0, 0), wm_text, font=wm_font)
     draw.text((width - (bbox[2] - bbox[0]) - 30, height - 40), wm_text, font=wm_font, fill=(180, 180, 180))
 
-    margin_x = 100
-    margin_y = 60
-    line_height = 50 
+    margin_x, margin_y, line_height = 100, 60, 50 
     
     lines = []
     for paragraph in text.split('\n'):
-        if not paragraph.strip():
-            lines.append("")
-            continue
-        wrapped = textwrap.wrap(paragraph, width=65)
-        lines.extend(wrapped)
+        if not paragraph.strip(): lines.append(""); continue
+        lines.extend(textwrap.wrap(paragraph, width=65))
         
     y = margin_y
     for line in lines:
         if y > height - 150: break
         x = margin_x
-        
         tokens = re.split(r'(_[^_]+_|\[[а-яА-ЯёЁa-zA-Z\s\.]+\]|\s+)', line)
         
         for token in tokens:
             if not token: continue
-                
             if token.startswith('_') and token.endswith('_') and len(token) > 2:
                 word = token[1:-1]
                 w = draw.textbbox((0, 0), word, font=font_main)[2]
@@ -220,14 +230,12 @@ def create_russian_image_pil(text, watermark=WATERMARK_NAME):
                 draw.text((x, y), word, font=font_main, fill=(0, 0, 100))
                 draw.line([(x, y + h + 8), (x + w, y + h + 8)], fill=(0, 0, 100), width=2)
                 x += w
-
             elif token.startswith('[') and token.endswith(']'):
                 label = token[1:-1]
                 w = draw.textbbox((0, 0), label, font=font_small)[2]
                 if x + w > width - 50: y += line_height; x = margin_x
                 draw.text((x, y - 15), label, font=font_small, fill=(200, 0, 0))
                 x += w + 5
-                
             else:
                 current_x = x
                 for char in token:
@@ -286,7 +294,6 @@ def init_db():
         
         conn.execute("DELETE FROM shop_packages")
         for package_id, package in DEFAULT_PACKAGES.items():
-            # ИСПРАВЛЕНИЕ ОШИБКИ: указываем названия колонок
             conn.execute(
                 "INSERT OR REPLACE INTO shop_packages (package_id, title, amount, stars) VALUES (?, ?, ?, ?)", 
                 (package_id, package["title"], package["amount"], package["stars"])
@@ -549,22 +556,46 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         allowed, msg = consume_request(user_id, cost)
         if not allowed: await query.edit_message_text(f"❌ {msg}", reply_markup=shop_keyboard()); return
 
-        await query.edit_message_text("⏳ Решаю...")
+        await query.edit_message_text("⏳ Решаю и готовлю PDF...")
         level = {"style_weak": "слабый", "style_medium": "средний", "style_strong": "сильный"}.get(data, "средний")
         is_math = any(k in task.lower() for k in ["дробь", "уравнени", "x", "y", "треугольник", "∠", "sin", "cos", "клетк", "^", "/", "a", "b", "c"])
         
         try:
-            final_answer = await smart_solve(task, level, name)
-            if is_math: final_answer = f"(ВНИМАНИЕ! ² И ³ — СТЕПЕНИ, ДРОБИ ЧЕРЕЗ /)\n\n{final_answer}"
-
-            context.user_data["last_solution"] = final_answer
-            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🖼 На листок: Клетка (-3)", callback_data="draw_grid")], [InlineKeyboardButton("🖼 На листок: Линейка (-3)", callback_data="draw_lines")]])
+            # 1. Получаем чистое LaTeX решение
+            final_answer_latex = await smart_solve(task, level, name)
             
-            chunks = [final_answer[i:i + 3900] for i in range(0, len(final_answer), 3900)]
-            await query.message.edit_text(chunks[0], reply_markup=kb)
-            for chunk in chunks[1:]: await query.message.reply_text(chunk)
-        except Exception: await query.message.edit_text("Ошибка ИИ.")
-    elif data in ["draw_grid", "draw_lines"]:
+            if is_math:
+                # 2. Для математики генерируем PDF и PNG
+                loop = asyncio.get_event_loop()
+                pdf_io = await loop.run_in_executor(None, create_math_file, final_answer_latex, WATERMARK_NAME, 'pdf')
+                png_io = await loop.run_in_executor(None, create_math_file, final_answer_latex, WATERMARK_NAME, 'png')
+                
+                await query.message.edit_text("✅ Задание решено! Отправляю готовое решение.")
+                
+                # Отправляем картинку для быстрого просмотра
+                await query.message.reply_photo(
+                    photo=InputFile(png_io, filename="Решение.png"), 
+                    caption="На листочке:"
+                )
+                # Отправляем PDF для скачивания/печати
+                await query.message.reply_document(
+                    document=InputFile(pdf_io, filename="Решение_Гоша.pdf"), 
+                    caption="А вот PDF-файл с решением. Распечатай или перепиши в тетрадь!"
+                )
+            else:
+                # 3. Для русского языка присылаем текст + кнопку
+                context.user_data["last_solution"] = final_answer_latex
+                kb = InlineKeyboardMarkup([[InlineKeyboardButton("🖼 На листок: Линейка (-3)", callback_data="draw_lines")]])
+                
+                chunks = [final_answer_latex[i:i + 3900] for i in range(0, len(final_answer_latex), 3900)]
+                await query.message.edit_text(chunks[0], reply_markup=kb)
+                for chunk in chunks[1:]: await query.message.reply_text(chunk)
+                
+        except Exception as e:
+            logger.error(f"Ошибка решения: {e}")
+            await query.message.edit_text("Не удалось решить задание. Попробуй еще раз.")
+
+    elif data == "draw_lines":
         solution = context.user_data.get("last_solution")
         if not solution: await query.answer("Сначала реши текстом.", show_alert=True); return
         allowed, msg = consume_request(user_id, 3)
@@ -574,14 +605,10 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         try:
             loop = asyncio.get_event_loop()
-            if data == "draw_grid":
-                clean_sol = solution.replace("(ВНИМАНИЕ! ² И ³ — СТЕПЕНИ, ДРОБИ ЧЕРЕЗ /)", "")
-                img_io = await loop.run_in_executor(None, create_math_image_matplotlib, clean_sol, WATERMARK_NAME)
-            else:
-                prompt = f"Оформи текст: подчеркни (_слово_) и подпиши части речи ([сущ.]). Текст:\n{solution}"
-                raw_sol = await generate_content(prompt, "Ты оформитель.")
-                clean_sol = prepare_text_for_notebook(raw_sol)
-                img_io = await loop.run_in_executor(None, create_russian_image_pil, clean_sol, WATERMARK_NAME)
+            prompt = f"Оформи текст: подчеркни (_слово_) и подпиши части речи ([сущ.]). Текст:\n{solution}"
+            raw_sol = await generate_content(prompt, "Ты оформитель.")
+            clean_sol = prepare_text_for_notebook(raw_sol)
+            img_io = await loop.run_in_executor(None, create_russian_image_pil, clean_sol, WATERMARK_NAME)
                 
             await query.message.reply_photo(photo=InputFile(img_io, filename="notebook.png"), caption="Держи! Перепиши своей рукой 😉")
         except Exception as e: 
@@ -703,7 +730,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if city:
                 update_registration(user_id, 'region', city, 'school')
                 await update.message.reply_text("Теперь напиши свою школу (или «нет»):")
-            else: await update.message.reply_text("Город не распознан:")
+            else: await update.message.reply_text("Город не распознан. Попробуй еще раз (например, Иваново, Москва):")
         elif user[4] == 'school':
             update_registration(user_id, 'school', text, 'class_name')
             await update.message.reply_text("Какой ты класс? (например, 9А):")
