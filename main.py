@@ -1649,7 +1649,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         recognized_text = await generate_content([
             prompt,
-            types.Part.from_bytes(data=file_bytes, mime_type=telegram_file.mime_type or "image/jpeg"),
+            types.Part.from_bytes(data=file_bytes, mime_type="image/jpeg"),
         ])
         context.user_data["current_task"] = recognized_text
         keyboard = InlineKeyboardMarkup([
