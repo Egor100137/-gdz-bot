@@ -109,20 +109,18 @@ def validate_class(class_name: str) -> Optional[str]:
 
 # -------------------- ОЧИСТКА ТЕКСТА --------------------
 def clean_ai_text(text):
-    """Убирает Markdown, HTML и LaTeX, оставляя чистый текст для чата."""
-    text = re.sub(r'<[^>]+>', '', text)  # HTML
-    text = re.sub(r'\\[a-zA-Z]+', '', text)  # LaTeX команды
-    text = text.replace('$', '')  # LaTeX математика
-    text = text.replace('**', '').replace('*', '')  # Жирный шрифт Markdown
-    text = re.sub(r'^#{1,6}\s*', '', text, flags=re.MULTILINE)  # Заголовки
-    text = re.sub(r'_([^_]+)_', r'\1', text)  # Подчеркивания (в чате они не нужны)
-    text = re.sub(r'\[([а-яА-ЯёЁa-zA-Z\s\.]+)\]', r'\1', text)  # Квадратные скобки частей речи
-    text = re.sub(r'\n{3,}', '\n\n', text)  # Лишние переносы строк
+    text = re.sub(r'<[^>]+>', '', text)
+    text = re.sub(r'\\[a-zA-Z]+', '', text)
+    text = text.replace('$', '').replace('**', '').replace('*', '')
+    text = re.sub(r'_([^_]+)_', r'\1', text) 
+    text = re.sub(r'\[([а-яА-ЯёЁa-zA-Z\s\.]+)\]', r'\1', text)
+    text = re.sub(r'^#{1,6}\s*', '', text, flags=re.MULTILINE)
+    text = re.sub(r'\n{3,}', '\n\n', text)
     return text.strip()
 
 # -------------------- НЕЙРО-ХУДОЖНИК --------------------
 def get_handwriting_font(size=32):
-    # Используем стандартный шрифт Linux, который 100% поддерживает кириллицу
+    # ЖЕСТКО ИСПОЛЬЗУЕМ СИСТЕМНЫЙ ШРИФТ, КОТОРЫЙ ТОЧНО ЕСТЬ НА RAILWAY (LINUX)
     font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
     try:
         return ImageFont.truetype(font_path, size)
@@ -169,13 +167,13 @@ def create_notebook_image(text, is_math=True, watermark=WATERMARK_NAME):
     for line in lines:
         if y > height - 100: break
         x = margin_x
-        # Ищем дроби, подчеркивания и подписи
+        # Ищем дроби типа [12/6] или [a-b/15a], подчеркивания _слово_ и подписи [сущ.]
         tokens = re.split(r'(\[[^\[\]]+?/[^\[\]]+?\]|_[^_]+_|\[[а-яА-ЯёЁa-zA-Z\s\.]+\]|\s+)', line)
         
         for token in tokens:
             if not token: continue
                 
-            # ДРОБИ
+            # ДРОБИ (математика)
             if token.startswith('[') and token.endswith(']') and '/' in token:
                 frac = token[1:-1]
                 if '/' in frac:
@@ -193,7 +191,7 @@ def create_notebook_image(text, is_math=True, watermark=WATERMARK_NAME):
                     draw.text((x, y), token, font=font_math, fill=(0, 0, 100))
                     x += draw.textbbox((0, 0), token, font=font_math)[2]
 
-            # ПОДЧЕРКИВАНИЯ (_слово_)
+            # ПОДЧЕРКИВАНИЕ (_слово_)
             elif token.startswith('_') and token.endswith('_') and len(token) > 2:
                 word = token[1:-1]
                 w = draw.textbbox((0, 0), word, font=font_main)[2]
@@ -323,8 +321,9 @@ def get_balance(user_id: int) -> int:
     return max(0, int(row[0])) if row else 0
 
 def consume_request(user_id: int, cost: int = 1):
-    # Безлимит для админа
-    if user_id == ADMIN_ID: return True, "OK"
+    # Если это Админ, он не тратит лимиты
+    if user_id == ADMIN_ID:
+        return True, "OK"
 
     today = date.today().isoformat()
     with db_connect() as conn:
@@ -333,7 +332,9 @@ def consume_request(user_id: int, cost: int = 1):
         if not row: return False, "Сначала настрой профиль."
         bonus, sub_exp, sub_type = row
         
-        if bonus >= 999999: return True, "OK"
+        # Если баланс больше 99999, считаем это безлимитом
+        if bonus >= 999999:
+            return True, "OK"
 
         if sub_exp and datetime.now() < datetime.fromisoformat(sub_exp):
             if sub_type == "sub_1m_15":
@@ -377,7 +378,7 @@ def get_package(package_id: str):
         row = conn.execute("SELECT title, amount, stars FROM shop_packages WHERE package_id=? AND active=1", (package_id,)).fetchone()
     return {"title": row[0], "amount": int(row[1]), "stars": int(row[2])} if row else None
 
-# -------------------- GEMINI (УМНЫЙ СИНДИКАТ) --------------------
+# -------------------- GEMINI --------------------
 async def generate_content(contents, system_instruction=None):
     if client is None: raise RuntimeError("Нет GEMINI_API_KEY.")
     for attempt in range(3):
@@ -392,34 +393,6 @@ async def generate_content(contents, system_instruction=None):
             if "429" in str(e) or "503" in str(e):
                 await asyncio.sleep(2); continue
             raise e
-
-async def smart_solve(task, level, name):
-    """Алгоритм тройной проверки (как Алиса, DeepSeek и Учитель)"""
-    
-    # 1. Первичное решение (как отличник)
-    prompt_1 = (
-        f"Ты — школьник по имени {name}. Уровень: {level}.\n"
-        "ТВОЯ ГЛАВНАЯ ЗАДАЧА — РЕШИТЬ ЗАДАНИЕ (упростить, найти значение, сократить). НЕ ПРОСТО ПЕРЕПИСЫВАЙ ЕГО!\n"
-        "Без воды. Сразу к делу. Если это математика, пиши дроби как [12/6].\n"
-        "Если русский язык, пиши чистый текст."
-    )
-    answer_1 = await generate_content(f"Задание: {task}", prompt_1)
-    
-    # 2. Проверка и переписывание (как Алиса AI — понятным языком)
-    prompt_2 = (
-        "Ты — лучший репетитор (как Алиса AI или ChatGPT). Твоя задача — проверить решение и сделать его МАКСИМАЛЬНО ПОНЯТНЫМ.\n"
-        f"Вот исходное задание: {task}\n"
-        f"Вот черновое решение: {answer_1}\n\n"
-        "Правила:\n"
-        "1. Если в решении есть ошибка — исправь её.\n"
-        "2. Оформи текст так, чтобы было приятно читать (списки, абзацы).\n"
-        "3. Если это математика, дроби оставь в формате [12/6].\n"
-        "4. Если это сочинение (письмо), проверь, чтобы были вступление, основная часть и концовка. Если чего-то нет — допиши.\n"
-        "5. Выведи ТОЛЬКО финальный понятный текст, без лишних объяснений."
-    )
-    final_answer = await generate_content(prompt_2)
-    
-    return clean_ai_text(final_answer)
 
 # -------------------- UI --------------------
 def main_menu_keyboard(user_id: int):
@@ -456,6 +429,7 @@ def balance_text(user_id: int, nickname: str):
     if user and user[5] and datetime.now() < datetime.fromisoformat(user[5]):
         sub_info = DEFAULT_PACKAGES.get(user[6], {}).get("title", "Активна")
     
+    # Если админ или безлимит
     if user_id == ADMIN_ID or get_balance(user_id) >= 999999:
         limits = "♾ Безлимит (999999+)"
     else:
@@ -607,12 +581,28 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         allowed, msg = consume_request(user_id, cost)
         if not allowed: await query.edit_message_text(f"❌ {msg}", reply_markup=shop_keyboard()); return
 
-        await query.edit_message_text("⏳ Решаю в 3 этапа (как Алиса, DeepSeek и Учитель)...")
+        await query.edit_message_text("⏳ Погоди, решаю...")
         level = {"style_weak": "слабый", "style_medium": "средний", "style_strong": "сильный"}.get(data, "средний")
         is_math = any(k in task.lower() for k in ["дробь", "уравнени", "x", "y", "треугольник", "∠", "sin", "cos", "клетк"])
         
+        # УСИЛЕННЫЙ ПРОМПТ ДЛЯ РЕШЕНИЯ ЗАДАЧ
+        system_instruction = (
+            f"Ты — школьник по имени {name}. Уровень: {level}.\n"
+            "ПРАВИЛА:\n"
+            "1. ТВОЯ ГЛАВНАЯ ЗАДАЧА — РЕШИТЬ ЗАДАНИЕ (упростить, найти значение, сократить). НЕ ПРОСТО ПЕРЕПИСЫВАЙ ЕГО!\n"
+            "2. Без воды, приветствий. Сразу пиши 'Решение:' и поехали.\n"
+            "3. Если это математика: КАЖДУЮ дробь пиши строго в формате [числитель/знаменатель]. Например: [12/6] или [a-b/15a].\n"
+            "4. Если это русский язык, пиши ЧИСТЫЙ ТЕКСТ, без подчеркиваний и скобок.\n"
+            "5. Сочинения (на 'сильном'): развернуто, со вступлением и концовкой.\n"
+        )
+        if data == "style_strong": system_instruction += "6. Дай ИДЕАЛЬНЫЙ ответ.\n"
+
         try:
-            final_answer = await smart_solve(task, level, name)
+            answer = await generate_content(f"Задание: {task}", system_instruction)
+            answer = clean_ai_text(answer)
+            final_answer = await generate_content(f"Проверь ответ. Задание: {task}\nОтвет: {answer}\nЕсли есть ошибки — перепиши. Выведи только текст.")
+            final_answer = clean_ai_text(final_answer)
+
             if is_math: final_answer = f"(ВНИМАНИЕ! ² И ³ — СТЕПЕНИ, ДРОБИ ЧЕРЕЗ /)\n\n{final_answer}"
 
             context.user_data["last_solution"] = final_answer
