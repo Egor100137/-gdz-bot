@@ -126,20 +126,18 @@ def parse_duration(text: str) -> Optional[str]:
 # -------------------- НЕЙРО-ХУДОЖНИК (ГЕНЕРАЦИЯ ЛИСТА) --------------------
 
 def get_handwriting_font(size=32):
-    # Пытаемся использовать стандартные шрифты, которые точно есть на Linux-сервере
+    # Используем DejaVuSans, он 100% поддерживает кириллицу и спецсимволы на Linux
     font_paths = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", # Точно есть на Ubuntu
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "DejaVuSans.ttf",
-        "handwriting.ttf"
     ]
-    
     for fp in font_paths:
         try:
             return ImageFont.truetype(fp, size)
         except:
             continue
             
-    # Если ничего не нашли, скачиваем Caveat (он красивый, но может не иметь кириллицы на некоторых серверах)
+    # Крайний случай - скачиваем
     font_path = "handwriting.ttf"
     if not os.path.exists(font_path):
         try:
@@ -191,8 +189,8 @@ def create_notebook_image(text, is_math=True):
             break
         
         x = margin_x
-        # Ищем дроби в формате [12/6] и символы для математики
-        tokens = re.split(r'(\[\d+/\d+\]|\s+)', line)
+        # Более точный парсер дробей [числитель/знаменатель]
+        tokens = re.split(r'(\[[^\[\]]+/[^\[\]]+\]|\s+)', line)
         
         for token in tokens:
             if not token:
@@ -200,23 +198,25 @@ def create_notebook_image(text, is_math=True):
                 
             if token.startswith('[') and token.endswith(']') and '/' in token:
                 frac = token[1:-1]
-                num, den = frac.split('/')
+                # Берем первое вхождение слэша
+                num, den = frac.split('/', 1)
                 
                 bbox_num = draw.textbbox((0, 0), num, font=font_main)
                 w_num = bbox_num[2] - bbox_num[0]
                 bbox_den = draw.textbbox((0, 0), den, font=font_main)
                 w_den = bbox_den[2] - bbox_den[0]
-                token_width = max(w_num, w_den) + 10
+                token_width = max(w_num, w_den) + 20
                 
                 if x + token_width > width - 50:
                     y += line_height
                     x = margin_x
                     
+                # Рисуем дробь
                 draw.text((x + (token_width - w_num)/2, y - 15), num, font=font_main, fill=(0, 0, 100))
-                draw.line([(x, y + 20), (x + token_width, y + 20)], fill=(0, 0, 100), width=2)
+                draw.line([(x + 5, y + 20), (x + token_width - 5, y + 20)], fill=(0, 0, 100), width=2)
                 draw.text((x + (token_width - w_den)/2, y + 25), den, font=font_main, fill=(0, 0, 100))
                 
-                x += token_width + 5
+                x += token_width + 10
             else:
                 current_x = x
                 for char in token:
@@ -236,6 +236,13 @@ def create_notebook_image(text, is_math=True):
                 x = current_x
                 
         y += line_height
+        
+    # ВОДЯНОЙ ЗНАК
+    try:
+        watermark_font = ImageFont.truetype("DejaVuSans.ttf", 20)
+    except:
+        watermark_font = font_math
+    draw.text((width - 250, height - 40), "@vyruchalka_gdz_bot", font=watermark_font, fill=(180, 180, 180))
         
     bio = io.BytesIO()
     bio.name = 'notebook.png'
@@ -638,7 +645,7 @@ async def generate_content(contents, system_instruction=None, is_pro=False):
                 model=GEMINI_MODEL,
                 contents=contents,
                 config=types.GenerateContentConfig(
-                    temperature=0.6 if not is_pro else 0.4,
+                    temperature=0.3 if is_pro else 0.5,
                     system_instruction=system_instruction
                 ),
             )
@@ -1408,7 +1415,6 @@ async def send_package_invoice(query, context: ContextTypes.DEFAULT_TYPE, packag
         )
         return
     
-    # Если это подписка, то меняем логику отправки
     if package_id.startswith("sub_"):
         payload = f"sub:{package_id}"
     else:
@@ -1476,7 +1482,6 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
         inserted = cur.rowcount == 1
         if inserted:
             if package_id.startswith("sub_"):
-                # Логика подписки
                 days = 30
                 if package_id == "sub_3m_unl": days = 90
                 elif package_id == "sub_6m_unl": days = 180
@@ -1487,7 +1492,6 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     (expires_at, package_id, user_id)
                 )
             else:
-                # Логика пакетов решений
                 conn.execute("UPDATE users SET bonus_requests=bonus_requests+? WHERE user_id=?", (package["amount"], user_id))
                 conn.execute(
                     """INSERT INTO balance_ledger
@@ -1800,13 +1804,14 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "ПРАВИЛА ОФОРМЛЕНИЯ (ОЧЕНЬ ВАЖНО!):\n"
             "1. ЗАПРЕЩЕНО использовать LaTeX, Markdown и спецсимволы с обратным слэшем (типа \\triangle, \\frac, \\angle, \\circ, $).\n"
             "2. Используй обычные математические символы Unicode: △ (треугольник, например: △ABC), ∠ (угол, например: ∠B = 70°), ∥ (параллельно), ° (градусы), ², ³.\n"
-            "3. Дроби записывай строго в квадратных скобках, например: [12/6] или [x/2]. Бот сам нарисует их красиво в виде дробной черты на листочке.\n"
-            "4. Пиши кратко, как в школьной тетради. Только 'Дано', 'Найти/Доказать', 'Решение', 'Ответ'.\n"
-            "5. В геометрии ОБЯЗАТЕЛЬНО проверяй соответствие вершин при подобии. Если треугольник ABC подобен KMN, то угол C = угол N. Не путай!\n"
-            "6. Если уровень 'слабый': допусти 1-2 мелкие вычислительные ошибки или пропусти шаг.\n"
-            "7. Если уровень 'средний': реши почти правильно, но можешь сделать вид, что 'запутался' в арифметике.\n"
-            "8. Если уровень 'сильный': реши идеально, но простым языком.\n"
-            "9. ЕСЛИ ЗАДАНИЕ ПО РУССКОМУ ЯЗЫКУ ИЛИ ЛИТЕРАТУРЕ (составить предложения, сочинение и т.д.): Внимательно прочитай условия (например, '25 предложений таких-то'). Напиши ровно столько, сколько просят. Если нужно подчеркнуть слова или вставить пропущенные буквы, СДЕЛАЙ ЭТО В ТЕКСТЕ, используя подчеркивания или пояснения в скобках (например: 'В лесу (сущ., подчеркнуть одной чертой) тихо (нареч.)')."
+            "3. В САМОМ НАЧАЛЕ решения напиши короткую приписку (если в задании есть дроби): '(Слэш / означает дробную черту)'.\n"
+            "4. Дроби записывай строго в квадратных скобках, например: [12/6] или [x/2]. Бот сам нарисует их красиво в виде дробной черты на листочке.\n"
+            "5. Пиши КРАТКО И СУХО. Только 'Дано', 'Решение' и 'Ответ'. НИКАКИХ фраз вроде 'надеюсь правильно', 'ой, погоди', 'вроде бы'.\n"
+            "6. В геометрии ОБЯЗАТЕЛЬНО проверяй соответствие вершин при подобии.\n"
+            "7. Если уровень 'слабый': допусти 1-2 мелкие вычислительные ошибки.\n"
+            "8. Если уровень 'средний': реши почти правильно, но можешь сделать вид, что 'запутался' в арифметике.\n"
+            "9. Если уровень 'сильный': реши идеально, но простым языком.\n"
+            "10. ЕСЛИ ЗАДАНИЕ ПО РУССКОМУ ЯЗЫКУ ИЛИ ЛИТЕРАТУРЕ: Внимательно прочитай условия (например, '25 предложений таких-то'). Напиши ровно столько. Если нужно подчеркнуть слова, СДЕЛАЙ ЭТО В ТЕКСТЕ, используя подчеркивания или пояснения в скобках."
         )
         
         user_works = get_user_works(user_id)
