@@ -523,10 +523,10 @@ def init_db():
             )
         """)
 
-        conn.execute("DELETE FROM shop_packages")
+        # БЕЗОПАСНОЕ ДОБАВЛЕНИЕ ПАКЕТОВ ПО УМОЛЧАНИЮ — БЕЗ УДАЛЕНИЯ СУЩЕСТВУЮЩИХ
         for package_id, package in DEFAULT_PACKAGES.items():
             conn.execute(
-                "INSERT OR REPLACE INTO shop_packages (package_id, title, amount, stars) VALUES (?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO shop_packages (package_id, title, amount, stars) VALUES (?, ?, ?, ?)",
                 (package_id, package["title"], package["amount"], package["stars"]),
             )
 
