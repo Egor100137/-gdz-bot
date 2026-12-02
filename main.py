@@ -1813,16 +1813,25 @@ async def ask_style(message):
 
 async def start_oral_task(message, context: ContextTypes.DEFAULT_TYPE, task_text: str):
     user_id = message.chat_id if hasattr(message, "chat_id") else message.from_user.id
-    allowed, reason = consume_oral_request(user_id, cost=1)
-    if not allowed:
-        await message.reply_text(
-            f"🔒 {reason}",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🛒 Купить устную подписку", callback_data="shop_open")],
-                [InlineKeyboardButton("⬅️ Главное меню", callback_data="menu_home")],
-            ]),
-        )
-        return
+
+    # --- ФИКС: Админ всегда бесплатно, остальные платят устным лимитом или бонусами ---
+    if not is_admin(user_id):
+        # 1. Пытаемся списать устный лимит (если куплена устная подписка)
+        allowed, reason = consume_oral_request(user_id, cost=1)
+        if not allowed:
+            # 2. Если устной подписки нет, пробуем списать из обычного баланса (PRO-решения)
+            allowed_bonus, reason_bonus = consume_request(user_id, cost=1, require_paid=True)
+            if not allowed_bonus:
+                await message.reply_text(
+                    f"🔒 {reason}\n"
+                    f"Также на балансе нет купленных решений.\n\n"
+                    f"Купи устную подписку или пакет решений в магазине.",
+                    reply_markup=InlineKeyboardMarkup([
+                        [InlineKeyboardButton("🛒 Купить в магазине", callback_data="shop_open")],
+                        [InlineKeyboardButton("⬅️ Главное меню", callback_data="menu_home")],
+                    ]),
+                )
+                return
 
     status = await message.reply_text("Готовлю короткий устный ответ... 🎤")
     user = get_user(user_id)
@@ -1854,15 +1863,16 @@ async def start_oral_task(message, context: ContextTypes.DEFAULT_TYPE, task_text
         ])
         await status.edit_text(answer, reply_markup=keyboard)
     except Exception as error:
-        # Возврат устного лимита
-        with db_connect() as conn:
-            conn.execute("UPDATE users SET oral_requests=oral_requests+1 WHERE user_id=?",
-                         (user_id,))
-            conn.execute(
-                "INSERT INTO balance_ledger (user_id, amount, reason) VALUES (?, ?, ?)",
-                (user_id, 1, "Возврат устного лимита за ошибку генерации"),
-            )
-        await status.edit_text(friendly_ai_error(error) + "\n\n✅ Устный лимит возвращён.")
+        # Возврат лимита при ошибке, только если это не админ
+        if not is_admin(user_id):
+            with db_connect() as conn:
+                conn.execute("UPDATE users SET oral_requests=oral_requests+1 WHERE user_id=?",
+                             (user_id,))
+                conn.execute(
+                    "INSERT INTO balance_ledger (user_id, amount, reason) VALUES (?, ?, ?)",
+                    (user_id, 1, "Возврат устного лимита за ошибку генерации"),
+                )
+        await status.edit_text(friendly_ai_error(error) + "\n\n✅ Лимит возвращён.")
 
 
 async def send_oral_details(query, context: ContextTypes.DEFAULT_TYPE):
