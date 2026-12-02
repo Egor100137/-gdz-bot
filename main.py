@@ -523,10 +523,10 @@ def init_db():
             )
         """)
 
-        conn.execute("DELETE FROM shop_packages")
+        # ИСПРАВЛЕНИЕ 1: БЕЗОПАСНОЕ ДОБАВЛЕНИЕ ПАКЕТОВ (БЕЗ УДАЛЕНИЯ)
         for package_id, package in DEFAULT_PACKAGES.items():
             conn.execute(
-                "INSERT OR REPLACE INTO shop_packages (package_id, title, amount, stars) VALUES (?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO shop_packages (package_id, title, amount, stars) VALUES (?, ?, ?, ?)",
                 (package_id, package["title"], package["amount"], package["stars"]),
             )
 
@@ -651,6 +651,7 @@ def add_balance(user_id: int, amount: int, reason: str, reference: Optional[str]
         )
         return True
 
+# ИСПРАВЛЕНИЕ 2: ФИКС ПОДПИСОК И PRO-РЕЖИМА
 def consume_request(user_id: int, cost: int = 1, require_paid: bool = False):
     today = datetime.now(MSK).date().isoformat()
     with db_connect() as conn:
@@ -665,17 +666,7 @@ def consume_request(user_id: int, cost: int = 1, require_paid: bool = False):
         sub_expires_at = row[1]
         sub_type = row[2]
 
-        if sub_expires_at and datetime.now(MSK) < datetime.fromisoformat(sub_expires_at):
-            if sub_type == "sub_1m_15":
-                row_daily = conn.execute(
-                    "SELECT request_count FROM daily_usage WHERE user_id=? AND usage_date=?",
-                    (user_id, today),
-                ).fetchone()
-                used = row_daily[0] if row_daily else 0
-                if used >= 15:
-                    return False, "Дневной лимит по подписке (15 решений) исчерпан."
-            return True, "OK (подписка)"
-
+        # 1. Проверка require_paid (PRO) должна быть ВЫШЕ проверки подписки!
         if require_paid:
             if bonus < cost:
                 return False, "Этот уровень доступен только с купленными решениями (нужно хотя бы 1 на балансе)."
@@ -683,11 +674,32 @@ def consume_request(user_id: int, cost: int = 1, require_paid: bool = False):
             conn.execute("INSERT INTO balance_ledger (user_id, amount, reason) VALUES (?, ?, ?)", (user_id, -cost, "Использовано PRO-решений"))
             return True, "OK"
 
+        # 2. Проверка подписки
+        if sub_expires_at and datetime.now(MSK) < datetime.fromisoformat(sub_expires_at):
+            if sub_type == "sub_1m_15":
+                row_daily = conn.execute(
+                    "SELECT request_count FROM daily_usage WHERE user_id=? AND usage_date=?",
+                    (user_id, today),
+                ).fetchone()
+                used = row_daily[0] if row_daily else 0
+                if used + cost > 15:
+                    return False, "Дневной лимит по подписке (15 решений) исчерпан."
+                
+                # ВАЖНО: Инкрементируем счетчик использований для подписки!
+                conn.execute("""
+                    INSERT INTO daily_usage (user_id, usage_date, request_count)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(user_id, usage_date) DO UPDATE SET request_count=request_count+?
+                """, (user_id, today, cost, cost))
+            return True, "OK (подписка)"
+
+        # 3. Списание купленных решений
         if bonus >= cost:
             conn.execute("UPDATE users SET bonus_requests=bonus_requests-? WHERE user_id=?", (cost, user_id))
             conn.execute("INSERT INTO balance_ledger (user_id, amount, reason) VALUES (?, ?, ?)", (user_id, -cost, f"Использовано {cost} доп. решений"))
             return True, f"использовано {cost} доп. решений"
 
+        # 4. Бесплатные решения
         row_daily = conn.execute(
             "SELECT request_count FROM daily_usage WHERE user_id=? AND usage_date=?",
             (user_id, today),
@@ -1604,8 +1616,8 @@ async def handle_text_task(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     context.user_data["current_task"] = text
     await ask_style(update.effective_message)
-
-# -------------------- PHOTO HANDLERS (OCR & WORKS) --------------------
+    
+    # -------------------- PHOTO HANDLERS (OCR & WORKS) --------------------
 
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
@@ -2162,7 +2174,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             expected_count = extract_expected_sentence_count(task)
             if expected_count:
                 actual_count = count_numbered_sentences(answer)
-                if actual_count and actual_count != expected_count:
+                # ИСПРАВЛЕНИЕ 3: Теперь ретрай сработает, даже если ИИ не пронумеровал (actual_count == 0)
+                if actual_count != expected_count:
                     logger.warning(
                         "Sentence count mismatch: expected=%d, got=%d. Retrying.",
                         expected_count, actual_count,
